@@ -37,7 +37,7 @@ using System.Reflection;
 namespace TableDependency.SqlClient.Test.Features.Recovery;
 
 // A persisted listener promises catch-up across a stop: a change its autocommit RECEIVE took off the queue but never dispatched must not vanish.
-// These fail on 11.0.3 by design, pending a fix decision.
+// Each reproduces a window that lost the change on 11.0.3; it must now be delivered exactly once, by the first listener or after the restart.
 public sealed class PersistedReceiveLossOnStopTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private const string TableName = nameof(PersistedReceiveLossOnStopTest);
@@ -90,11 +90,10 @@ public sealed class PersistedReceiveLossOnStopTest(DatabaseFixture databaseFixtu
         }
 
         var evidence = await DescribeBrokerStateAsync(naming, ct);
-        var delivered = await RestartAndCollectAsync(persistentId, expected: 1, ct);
+        var delivered = await RestartAndCollectAsync(persistentId, expected: 1 - firstDelivered, ct);
 
         // ASSERT
-        Assert.Equal(0, firstDelivered);
-        Assert.True(delivered.Contains("lost-before-read"), $"The change RECEIVEd before the stop was never redelivered after restart. Delivered: [{string.Join(", ", delivered)}]. After stop: {evidence}");
+        Assert.True(firstDelivered + delivered.Count == 1, $"Expected exactly one delivery: first listener {firstDelivered}, after restart [{string.Join(", ", delivered)}]. After stop: {evidence}");
     }
 
     // Lost cancel, and a change lands inside ReceiveCancelGrace: the server completes and commits the RECEIVE, and the loop closes the reader unread.
@@ -129,11 +128,10 @@ public sealed class PersistedReceiveLossOnStopTest(DatabaseFixture databaseFixtu
         }
 
         var evidence = await DescribeBrokerStateAsync(naming, ct);
-        var delivered = await RestartAndCollectAsync(persistentId, expected: 1, ct);
+        var delivered = await RestartAndCollectAsync(persistentId, expected: 1 - firstDelivered, ct);
 
         // ASSERT
-        Assert.Equal(0, firstDelivered);
-        Assert.True(delivered.Contains("during-grace"), $"The change RECEIVEd during the stop's grace was never redelivered. Delivered: [{string.Join(", ", delivered)}]. After stop: {evidence}");
+        Assert.True(firstDelivered + delivered.Count == 1, $"Expected exactly one delivery: first listener {firstDelivered}, after restart [{string.Join(", ", delivered)}]. After stop: {evidence}");
     }
 
     // The 11.0.3 close path: the attention is lost, the client closes after ReceiveCancelGrace, and the server notices the disconnect late
@@ -183,7 +181,8 @@ public sealed class PersistedReceiveLossOnStopTest(DatabaseFixture databaseFixtu
         Assert.True(delivered.Count == 3, $"Delivered after restart: [{string.Join(", ", delivered)}]. Receive sessions right after stop: {sessionsAfterStop}. After inserts: {evidence}");
     }
 
-    // Restarts with the same persistent id and collects names until the expected count arrives or the deadline passes.
+    // Restarts with the same persistent id and collects names until the expected count arrives or the deadline passes; with none expected it
+    // still listens briefly, so a duplicate redelivery is caught.
     private async Task<List<string>> RestartAndCollectAsync(string persistentId, int expected, CancellationToken ct)
     {
         var delivered = new ConcurrentQueue<string>();
@@ -199,7 +198,7 @@ public sealed class PersistedReceiveLossOnStopTest(DatabaseFixture databaseFixtu
         try
         {
             await second.StartAsync(timeout: 60, watchdogTimeout: 120, ct: ct);
-            await Task.WhenAny(all.Task, Task.Delay(DeliveryDeadline, ct));
+            await Task.WhenAny(all.Task, Task.Delay(expected > 0 ? DeliveryDeadline : TimeSpan.FromSeconds(3), ct));
         }
         finally
         {

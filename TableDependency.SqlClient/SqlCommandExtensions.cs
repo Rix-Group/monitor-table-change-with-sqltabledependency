@@ -52,15 +52,21 @@ internal static class SqlCommandExtensions
             {
                 return await execute.WaitAsync(ct);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested && !execute.IsCompleted)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                if (await Task.WhenAny(execute, Task.Delay(ReceiveCancelGrace, CancellationToken.None)) != execute && sqlCommand.Connection is { } sqlConnection)
+                var completedInGrace = execute.IsCompleted || await Task.WhenAny(execute, Task.Delay(ReceiveCancelGrace, CancellationToken.None)) == execute;
+
+                // A receive that came back anyway is handed to the caller: the server has already taken its rows off the queue, so they must be read.
+                if (completedInGrace && execute.IsCompletedSuccessfully)
+                    return await execute;
+
+                if (!completedInGrace && sqlCommand.Connection is { } sqlConnection)
                 {
                     SqlConnection.ClearPool(sqlConnection);
                     await sqlConnection.CloseAsync();
                 }
 
-                // The cancelled receive is still observed: a reader that completed anyway is closed, and its fault is the requested cancel.
+                // The cancelled receive is still observed; its fault is the requested cancel.
                 try
                 {
                     await (await execute).DisposeAsync();

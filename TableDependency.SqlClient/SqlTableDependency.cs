@@ -802,7 +802,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         LogDebug("Queue {NamingPrefix}_Sender created.", (nameof(NamingPrefix), NamingPrefix));
 
         foreach (var queue in (string[])[$"{NamingPrefix}_Receiver", $"{NamingPrefix}_Sender"])
+        {
             await PrepareCommand(sqlCommand, SqlScripts.EnableQueue, ("@schema", DefaultBrokerSchemaName), ("@queue", queue)).ExecuteNonQueryAsync(ct);
+            await PrepareCommand(sqlCommand, SqlScripts.DisablePoisonMessageHandling, ("@schema", DefaultBrokerSchemaName), ("@queue", queue)).ExecuteNonQueryAsync(ct);
+        }
 
         // Services
         var authorization = string.IsNullOrWhiteSpace(ServiceAuthorization) ? null : ServiceAuthorization;
@@ -1026,7 +1029,8 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                 return sendStatement;
             }));
 
-        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] (0x)");
+        // The end message carries the change id: one NEWID per changed row, so a redelivered change keeps its id.
+        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] (CONVERT(VARBINARY(16), NEWID()))");
 
         return string.Join(Environment.NewLine, sendList);
     }
@@ -1279,10 +1283,18 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                   + " FROM sys.conversation_endpoints WITH (NOLOCK)"
                   + " WHERE far_service = @farService AND is_initiator = 1 AND state_desc NOT IN ('CLOSED', 'ERROR')"
                   + " AND service_id = (SELECT service_id FROM sys.services WITH (NOLOCK) WHERE name = @localService);"
-                  + " BEGIN TRY IF @conversationHandle IS NOT NULL BEGIN CONVERSATION TIMER (@conversationHandle) TIMEOUT = @watchdogTimeout;"
+                  + " BEGIN TRY IF @conversationHandle IS NOT NULL AND @@TRANCOUNT = 0 BEGIN CONVERSATION TIMER (@conversationHandle) TIMEOUT = @watchdogTimeout;"
                   + " END TRY BEGIN CATCH IF ERROR_NUMBER() <> 8426 THROW; END CATCH;"
+                  + " IF @@TRANCOUNT = 0 BEGIN TRANSACTION;"
                 : "BEGIN CONVERSATION TIMER (@conversationHandle) TIMEOUT = @watchdogTimeout;";
             waitForSqlScript += receiveStatement;
+
+            // Persisted: the RECEIVE runs in a transaction committed only after its batch is dispatched, so a receive whose rows are never
+            // dispatched (stop, dropped or late-closed connection, crash) rolls back onto the queue. The timer arm stays outside it. The
+            // connection is unpooled so disposing it always ends the session, and with it any open transaction, instead of parking it in the pool.
+            var receiveConnectionString = _persisted
+                ? new SqlConnectionStringBuilder(_connectionString) { Pooling = false }.ConnectionString
+                : _connectionString;
 
             var spinGuard = new SpinGuard(_logger, timeout, watchdogTimeout);
             long? outageStartedAt = null;
@@ -1303,7 +1315,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
 
                 try
                 {
-                    sqlConnection = new SqlConnection(_connectionString);
+                    sqlConnection = new SqlConnection(receiveConnectionString);
 
                     using (StartActivity(nameof(WaitForNotificationsAsync) + "Open database connection", startIndependentTrace: true)
                         ?.SetTag("tabledependency.timeout", timeout)
@@ -1339,11 +1351,12 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                                 sqlCommand.Parameters.AddWithValue("@conversationHandle", ConversationHandle);
                             LogDebug("Executing WAITFOR command.");
 
+                            // Once the receive has returned, its rows are already off the queue: read and dispatch them all before honouring a stop.
                             await using var sqlDataReader = await sqlCommand.ExecuteCancellableReceiveAsync(receiveToken);
                             LogDebug("Starting to read.");
-                            while (await sqlDataReader.ReadAsync(receiveToken))
+                            while (await sqlDataReader.ReadAsync(CancellationToken.None))
                             {
-                                var message = new Message(sqlDataReader.GetSqlString(0).Value, await sqlDataReader.IsDBNullAsync(1, receiveToken)
+                                var message = new Message(sqlDataReader.GetSqlString(0).Value, await sqlDataReader.IsDBNullAsync(1, CancellationToken.None)
                                     ? null
                                     : sqlDataReader.GetSqlBytes(1).Value);
 
@@ -1384,6 +1397,11 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                                     messagesBag.Reset();
                                 }
                             }
+
+                            // A change split across receives stays uncommitted until its end message is dispatched.
+                            await sqlDataReader.CloseAsync();
+                            if (_persisted && messagesBag.Status is not MessagesBagStatus.Collecting)
+                                await CommitReceiveAsync(sqlConnection);
                         }
 
                         // The outage only ends once a receive completes, so a connection that opens but cannot RECEIVE keeps counting.
@@ -1680,6 +1698,14 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         OnStatusChanged?.Invoke(eventArgs);
         if (OnStatusChangedAsync is not null)
             await OnStatusChangedAsync.Invoke(eventArgs);
+    }
+
+    // Commits the persisted receive's transaction once its batch is dispatched; never cancelled, so a stop mid-dispatch keeps what was delivered.
+    private static async Task CommitReceiveAsync(SqlConnection sqlConnection)
+    {
+        await using var sqlCommand = sqlConnection.CreateCommand();
+        sqlCommand.CommandText = "IF @@TRANCOUNT > 0 COMMIT TRANSACTION;";
+        await sqlCommand.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     private async Task NotifyListenersAboutChange(MessagesBag messagesBag)

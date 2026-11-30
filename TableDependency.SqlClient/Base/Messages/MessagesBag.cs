@@ -44,6 +44,9 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
     public ChangeType MessageType { get; private set; }
     public List<Message> Messages { get; } = [];
     public MessagesBagStatus Status { get; private set; } = MessagesBagStatus.Empty;
+
+    // Read from the end message's body; null for a message sent by a trigger older than 11.0.4.
+    public Guid? ChangeId { get; private set; }
     public bool Ready => Status is MessagesBagStatus.Collecting;
 
     public void Reset()
@@ -57,6 +60,7 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
                 throw new MessageMisalignedException($"Received an StartMessege while current status is {Status}.");
 
             MessageType = GetMessageType(message.MessageType);
+            ChangeId = null;
             Messages.Clear();
             return Status = MessagesBagStatus.Collecting;
         }
@@ -65,6 +69,8 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
         {
             if (Status is not MessagesBagStatus.Collecting)
                 throw new MessageMisalignedException($"Received an EndMessege while current status is {Status}.");
+
+            ChangeId = message.Body is { Length: 16 } body ? new Guid(body) : null;
 
             return Status = MessagesBagStatus.Ready;
         }
