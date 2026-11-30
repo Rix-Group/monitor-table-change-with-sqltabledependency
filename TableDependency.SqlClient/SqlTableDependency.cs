@@ -1339,7 +1339,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                                 sqlCommand.Parameters.AddWithValue("@conversationHandle", ConversationHandle);
                             LogDebug("Executing WAITFOR command.");
 
-                            await using var sqlDataReader = await sqlCommand.ExecuteReaderAsync(receiveToken);
+                            await using var sqlDataReader = await sqlCommand.ExecuteCancellableReceiveAsync(receiveToken);
                             LogDebug("Starting to read.");
                             while (await sqlDataReader.ReadAsync(receiveToken))
                             {
