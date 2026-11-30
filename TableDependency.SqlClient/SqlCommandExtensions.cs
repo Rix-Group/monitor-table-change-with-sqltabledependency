@@ -47,10 +47,17 @@ internal static class SqlCommandExtensions
         // mid-WAITFOR.
         public async Task<SqlDataReader> ExecuteCancellableReceiveAsync(CancellationToken ct)
         {
-            var execute = sqlCommand.ExecuteReaderAsync(ct);
+            // The command gets its own token, unhooked from the stop once the receive has returned: SqlClient's registration can outlive
+            // the returned reader, and a stop reaching it then would send an attention into the read or the commit and roll back a batch
+            // that was dispatched, delivering it twice.
+            using var commandCts = new CancellationTokenSource();
+            using var forwardStop = ct.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), commandCts);
+            var execute = sqlCommand.ExecuteReaderAsync(commandCts.Token);
             try
             {
-                return await execute.WaitAsync(ct);
+                var sqlDataReader = await execute.WaitAsync(ct);
+                await forwardStop.DisposeAsync();
+                return sqlDataReader;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
