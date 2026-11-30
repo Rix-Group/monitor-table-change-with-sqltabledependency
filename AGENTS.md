@@ -18,6 +18,7 @@
 
 ## Notes
 - Library targets `net10.0;net11.0`, everything else `net11.0`; building needs the .NET 11 SDK (and the .NET 10 targeting pack, which NuGet restores).
+- SqlClient 8.0.0 depends on `Microsoft.Extensions.Logging.Abstractions` only transitively with `exclude="Compile"`, so net10.0 loses `ILogger` at compile time; the library csproj references it explicitly for net10.0 only (net11.0 compiles without it). Drop that reference only after checking a net10.0 build.
 - Use modern features such as collection expressions, extension blocks, pattern matching, is null, file-scoped namespaces.
 - All files should be formatted in CRLF, except `.github/workflows/*.yml`, which must stay LF:
   Dependabot's github_actions updater matches `uses:` declarations with an LF-only regex and fails
