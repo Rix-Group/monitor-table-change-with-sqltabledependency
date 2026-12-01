@@ -292,6 +292,13 @@ SELECT 1;";
         DECLARE @sql NVARCHAR(MAX) = N'ALTER QUEUE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@queue) + N' WITH STATUS = ON;';" + RaiseOnNullSql + @"
     END";
 
+    // Ensure: a persisted listener rolls an undispatched receive back, so poison handling must never be on; five rollbacks would disable the queue.
+    // Conditional so an already-correct queue is not altered (ALTER QUEUE would wait on the listener's open receive).
+    public const string DisablePoisonMessageHandling = @"IF EXISTS (SELECT 1 FROM sys.service_queues WITH (NOLOCK) WHERE schema_id = SCHEMA_ID(@schema) AND name = @queue AND is_poison_message_handling_enabled = 1)
+    BEGIN
+        DECLARE @sql NVARCHAR(MAX) = N'ALTER QUEUE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@queue) + N' WITH POISON_MESSAGE_HANDLING (STATUS = OFF);';" + RaiseOnNullSql + @"
+    END";
+
     // Repair: CREATE OR ALTER TRIGGER keeps a disabled trigger disabled.
     public const string EnableTrigger = @"IF EXISTS (SELECT 1 FROM sys.triggers WITH (NOLOCK) WHERE object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@trigger)) AND is_disabled = 1)
     BEGIN

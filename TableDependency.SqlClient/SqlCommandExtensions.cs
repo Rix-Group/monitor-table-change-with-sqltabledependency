@@ -47,20 +47,33 @@ internal static class SqlCommandExtensions
         // mid-WAITFOR.
         public async Task<SqlDataReader> ExecuteCancellableReceiveAsync(CancellationToken ct)
         {
-            var execute = sqlCommand.ExecuteReaderAsync(ct);
+            // The command gets its own token, unhooked from the stop once the receive has returned: SqlClient's registration can outlive
+            // the returned reader, and a stop reaching it then would send an attention into the read or the commit and roll back a batch
+            // that was dispatched, delivering it twice.
+            using var commandCts = new CancellationTokenSource();
+            using var forwardStop = ct.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), commandCts);
+            var execute = sqlCommand.ExecuteReaderAsync(commandCts.Token);
             try
             {
-                return await execute.WaitAsync(ct);
+                var sqlDataReader = await execute.WaitAsync(ct);
+                await forwardStop.DisposeAsync();
+                return sqlDataReader;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested && !execute.IsCompleted)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                if (await Task.WhenAny(execute, Task.Delay(ReceiveCancelGrace, CancellationToken.None)) != execute && sqlCommand.Connection is { } sqlConnection)
+                var completedInGrace = execute.IsCompleted || await Task.WhenAny(execute, Task.Delay(ReceiveCancelGrace, CancellationToken.None)) == execute;
+
+                // A receive that came back anyway is handed to the caller: the server has already taken its rows off the queue, so they must be read.
+                if (completedInGrace && execute.IsCompletedSuccessfully)
+                    return await execute;
+
+                if (!completedInGrace && sqlCommand.Connection is { } sqlConnection)
                 {
                     SqlConnection.ClearPool(sqlConnection);
                     await sqlConnection.CloseAsync();
                 }
 
-                // The cancelled receive is still observed: a reader that completed anyway is closed, and its fault is the requested cancel.
+                // The cancelled receive is still observed; its fault is the requested cancel.
                 try
                 {
                     await (await execute).DisposeAsync();

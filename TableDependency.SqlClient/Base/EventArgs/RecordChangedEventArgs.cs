@@ -60,6 +60,12 @@ public class RecordChangedEventArgs<T> : BaseEventArgs where T : class, new()
     public T? OldEntity { get; }
     public ChangeType ChangeType { get; }
 
+    /// <summary>
+    /// Unique id the trigger gave this change. It is the same every time the change is delivered, so a persisted listener's
+    /// consumer can deduplicate an at-least-once redelivery by it. Null for a change sent by a trigger created before 11.0.4.
+    /// </summary>
+    public Guid? ChangeId { get; init; }
+
     #endregion
 
     #region Constructors
@@ -91,6 +97,7 @@ public class RecordChangedEventArgs<T> : BaseEventArgs where T : class, new()
         _entityPropertiesInfo = [.. ModelUtil.GetModelPropertiesInfo<T>()];
 
         ChangeType = messagesBag.MessageType;
+        ChangeId = messagesBag.ChangeId;
         Entity = MaterializeEntity([.. messagesBag.Messages.Where(m => !m.IsOldValue)], mapper);
 
         if (includeOldEntity && ChangeType is ChangeType.Update)

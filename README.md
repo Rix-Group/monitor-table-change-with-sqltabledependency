@@ -205,6 +205,8 @@ await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependenc
     persistentId: "persistent");
 ```
 
+A persisted listener delivers each change at least once. Its receive is committed only after the change has been dispatched, so a stop, a dropped connection or a crash puts undelivered changes back on the queue for the next listener with the same `persistentId`, and a subscriber that throws gets the same change again after restart. A change can therefore arrive twice; deduplicate with `e.ChangeId`, a `Guid` the trigger gives each changed row that stays the same on every redelivery (null for a change queued by a trigger created before 11.0.4; the next `StartAsync` upgrades the trigger).
+
 #### Get all columns of a table with ExpandoObject
 ```C#
 await using var dep = await SqlTableDependency<ExpandoObject>.CreateSqlTableDependencyAsync(
