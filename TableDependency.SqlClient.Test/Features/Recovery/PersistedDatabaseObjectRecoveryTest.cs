@@ -200,7 +200,7 @@ public class PersistedDatabaseObjectRecoveryTest(DatabaseFixture databaseFixture
         var receiverService = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.services WITH (NOLOCK) WHERE name = N'{naming}_Receiver';");
         var senderQueue = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.service_queues WITH (NOLOCK) WHERE schema_id = SCHEMA_ID(N'{BrokerSchemaName}') AND name = N'{naming}_Sender';");
         var receiverQueue = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.service_queues WITH (NOLOCK) WHERE schema_id = SCHEMA_ID(N'{BrokerSchemaName}') AND name = N'{naming}_Receiver';");
-        var contract = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{naming}';");
+        var contract = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.service_contracts WITH (NOLOCK) WHERE (name = N'{naming}' OR (LEN(name) = LEN(N'{naming}') + 10 AND LEFT(name, LEN(N'{naming}_v')) = N'{naming}_v'));");
         var messageTypes = await ExecuteCountAsync(sqlCommand, $"SELECT COUNT(*) FROM sys.service_message_types WITH (NOLOCK) WHERE name LIKE N'{naming}/%';");
 
         return new DatabaseObjectCounts(trigger, procedure, senderService, receiverService, senderQueue, receiverQueue, contract, messageTypes);
@@ -228,7 +228,7 @@ public class PersistedDatabaseObjectRecoveryTest(DatabaseFixture databaseFixture
         => ExecuteNonQueryAsync(sqlCommand, $"IF EXISTS (SELECT 1 FROM sys.service_queues WITH (NOLOCK) WHERE schema_id = SCHEMA_ID(N'{BrokerSchemaName}') AND name = N'{naming}_Receiver') DROP QUEUE [{BrokerSchemaName}].[{naming}_Receiver];");
 
     private static Task DropContractAsync(SqlCommand sqlCommand, string naming)
-        => ExecuteNonQueryAsync(sqlCommand, $"IF EXISTS (SELECT 1 FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{naming}') DROP CONTRACT [{naming}];");
+        => ExecuteNonQueryAsync(sqlCommand, $"DECLARE @c SYSNAME, @s NVARCHAR(400); WHILE 1 = 1 BEGIN SELECT TOP (1) @c = name FROM sys.service_contracts WITH (NOLOCK) WHERE (name = N'{naming}' OR (LEN(name) = LEN(N'{naming}') + 10 AND LEFT(name, LEN(N'{naming}_v')) = N'{naming}_v')); IF @@ROWCOUNT = 0 BREAK; SET @s = N'DROP CONTRACT ' + QUOTENAME(@c); EXEC (@s); END;");
 
     private static async Task DropMessageTypesAsync(SqlCommand sqlCommand, string naming)
     {

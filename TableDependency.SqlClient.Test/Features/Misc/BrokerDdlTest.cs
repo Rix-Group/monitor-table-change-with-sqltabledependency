@@ -90,7 +90,7 @@ public class BrokerDdlTest(DatabaseFixture databaseFixture) : SqlTableDependency
             + " JOIN sys.service_contracts c ON c.service_contract_id = u.service_contract_id"
             + " JOIN sys.service_message_types mt ON mt.message_type_id = u.message_type_id"
             + " WHERE c.name = @naming;",
-            naming, ct);
+            tableDependency.ContractName, ct);
         Assert.Equal(expected.Select(m => $"{m}|10").Order(), usages.Order());
     }
 
@@ -115,7 +115,7 @@ public class BrokerDdlTest(DatabaseFixture databaseFixture) : SqlTableDependency
             + " WHERE s.name IN (@naming + N'_Sender', @naming + N'_Receiver');",
             naming, ct);
         Assert.Equal(
-            [$"{naming}_Receiver|{BrokerSchemaName}.{naming}_Receiver|{naming}", $"{naming}_Sender|{BrokerSchemaName}.{naming}_Sender|-"],
+            [$"{naming}_Receiver|{BrokerSchemaName}.{naming}_Receiver|{tableDependency.ContractName}", $"{naming}_Sender|{BrokerSchemaName}.{naming}_Sender|-"],
             services.Order());
     }
 

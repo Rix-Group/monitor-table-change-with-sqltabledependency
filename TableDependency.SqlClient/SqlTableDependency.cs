@@ -145,7 +145,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     public string NamingPrefix { get; }
 
     // Contracts are immutable, so each model's message set gets its own; old versions are retired once their queued notifications are delivered.
-    internal string ContractName => _contractName ??= BuildContractName();
+    public string ContractName => _contractName ??= BuildContractName();
     public TableDependencyStatus Status { get; private set; }
     public string SchemaName { get; }
     public string TableName { get; }

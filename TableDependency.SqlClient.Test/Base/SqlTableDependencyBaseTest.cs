@@ -54,7 +54,7 @@ public abstract class SqlTableDependencyBaseTest(DatabaseFixture databaseFixture
         sqlCommand.CommandText = $"SELECT COUNT(*) FROM sys.objects WITH (NOLOCK) WHERE name = N'tr_{naming}_Sender'";
         var triggerExists = Convert.ToInt32(await sqlCommand.ExecuteScalarAsync(ct));
 
-        sqlCommand.CommandText = $"SELECT COUNT(*) FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{naming}'";
+        sqlCommand.CommandText = $"SELECT COUNT(*) FROM sys.service_contracts WITH (NOLOCK) WHERE (name = N'{naming}' OR (LEN(name) = LEN(N'{naming}') + 10 AND LEFT(name, LEN(N'{naming}_v')) = N'{naming}_v'))";
         var contractExists = Convert.ToInt32(await sqlCommand.ExecuteScalarAsync(ct));
 
         sqlCommand.CommandText = $"SELECT COUNT(*) FROM sys.service_message_types WITH (NOLOCK) WHERE name = N'{naming}_Updated'";
@@ -109,7 +109,7 @@ SELECT 'trigger ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) FR
 UNION ALL SELECT 'procedure ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) FROM sys.objects WITH (NOLOCK) WHERE name = N'{naming}_QueueActivationSender'
 UNION ALL SELECT 'queue ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) FROM sys.service_queues WITH (NOLOCK) WHERE name IN (N'{naming}_Receiver', N'{naming}_Sender')
 UNION ALL SELECT 'service ' + QUOTENAME(name) FROM sys.services WITH (NOLOCK) WHERE name IN (N'{naming}_Receiver', N'{naming}_Sender')
-UNION ALL SELECT 'contract ' + QUOTENAME(name) FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{naming}'
+UNION ALL SELECT 'contract ' + QUOTENAME(name) FROM sys.service_contracts WITH (NOLOCK) WHERE (name = N'{naming}' OR (LEN(name) = LEN(N'{naming}') + 10 AND LEFT(name, LEN(N'{naming}_v')) = N'{naming}_v'))
 UNION ALL SELECT 'message_type ' + QUOTENAME(name) FROM sys.service_message_types WITH (NOLOCK) WHERE name = N'{naming}_Updated';";
 
         var survivors = new List<string>();
