@@ -1635,10 +1635,36 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             string.Format(_endMessageTemplate, NamingPrefix),
             processableMessages);
 
+    // A restart or failover leaves pooled connections dead and resets the first new ones for a moment; the script is idempotent and transactional, so retry rather than leak the objects.
     public async Task DropDatabaseObjectsAsync()
     {
         using var activity = StartActivity(nameof(DropDatabaseObjectsAsync));
 
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DropDatabaseObjectsOnceAsync();
+                return;
+            }
+            catch (SqlException exception) when (attempt < DropAttempts && IsConnectionFault(exception))
+            {
+                LogWarning(exception, "Dropping database objects {NamingPrefix} lost its connection on attempt {Attempt}; retrying.", (nameof(NamingPrefix), NamingPrefix), ("Attempt", attempt));
+                SqlConnection.ClearPool(new SqlConnection(_connectionString));
+                await Task.Delay(TimeSpan.FromSeconds(attempt));
+            }
+        }
+    }
+
+    private const int DropAttempts = 5;
+
+    // Severity 20+ ends the connection; the rest are transport failures (resets, timeouts, broken pipes) and an Azure SQL failover.
+    private static bool IsConnectionFault(SqlException exception)
+        => exception.Class >= 20 || exception.Number is -2 or 53 or 64 or 121 or 233 or 10053 or 10054 or 10060 or 40613
+           || exception.InnerException is System.ComponentModel.Win32Exception or System.Net.Sockets.SocketException or System.IO.IOException;
+
+    private async Task DropDatabaseObjectsOnceAsync()
+    {
         await using var sqlConnection = new SqlConnection(_connectionString);
         await sqlConnection.OpenAsync();
 
