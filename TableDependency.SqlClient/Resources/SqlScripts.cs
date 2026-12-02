@@ -191,10 +191,24 @@ END";
         PRINT N'SqlTableDependency: Dropping queue {2}.[{0}_Sender].';
         IF EXISTS (SELECT * FROM sys.service_queues WITH (NOLOCK) WHERE schema_id = @schema_id AND name = N'{0}_Sender') DROP QUEUE [{2}].[{0}_Sender];
 
-        PRINT N'SqlTableDependency: Dropping contract {0}.';
-        IF EXISTS (SELECT * FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{0}') DROP CONTRACT [{0}];
+        PRINT N'SqlTableDependency: Dropping contracts {0}.';
+        DECLARE @td_name SYSNAME, @td_sql NVARCHAR(400);
+        WHILE 1 = 1
+        BEGIN
+            SELECT TOP (1) @td_name = name FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{0}' OR (LEN(name) = LEN(N'{0}') + 10 AND LEFT(name, LEN(N'{0}_v')) = N'{0}_v' AND RIGHT(name, 8) NOT LIKE N'%[^0-9a-f]%');
+            IF @@ROWCOUNT = 0 BREAK;
+            SET @td_sql = N'DROP CONTRACT ' + QUOTENAME(@td_name);
+            EXEC (@td_sql);
+        END
         PRINT N'SqlTableDependency: Dropping messages.';
         {1}
+        WHILE 1 = 1
+        BEGIN
+            SELECT TOP (1) @td_name = name FROM sys.service_message_types WITH (NOLOCK) WHERE LEFT(name, LEN(N'{0}/')) = N'{0}/' AND NOT EXISTS (SELECT 1 FROM sys.service_contract_message_usages u WITH (NOLOCK) WHERE u.message_type_id = service_message_types.message_type_id);
+            IF @@ROWCOUNT = 0 BREAK;
+            SET @td_sql = N'DROP MESSAGE TYPE ' + QUOTENAME(@td_name);
+            EXEC (@td_sql);
+        END
 
         PRINT N'SqlTableDependency: Dropping activation procedure {0}_QueueActivationSender.';
         IF EXISTS (SELECT * FROM sys.objects WITH (NOLOCK) WHERE schema_id = @schema_id AND name = N'{0}_QueueActivationSender') DROP PROCEDURE [{2}].[{0}_QueueActivationSender];
@@ -247,6 +261,79 @@ END";
             + N' ON QUEUE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@queue)
             + CASE WHEN @contract IS NULL THEN N'' ELSE N' (' + QUOTENAME(@contract) + N')' END + N';';" + RaiseOnNullSql + @"
     END";
+
+    // A model change gets a new contract next to the old one on the same receiver service, so notifications already queued under the old contract stay deliverable.
+    // @service = receiver service; @contract = contract to bind.
+    public const string AddServiceContract = @"IF NOT EXISTS (SELECT 1 FROM sys.service_contract_usages u WITH (NOLOCK)
+        JOIN sys.services s WITH (NOLOCK) ON s.service_id = u.service_id
+        JOIN sys.service_contracts c WITH (NOLOCK) ON c.service_contract_id = u.service_contract_id
+        WHERE s.name = @service AND c.name = @contract)
+    BEGIN
+        DECLARE @sql NVARCHAR(MAX) = N'ALTER SERVICE ' + QUOTENAME(@service) + N' (ADD CONTRACT ' + QUOTENAME(@contract) + N');';" + RaiseOnNullSql + @"
+    END";
+
+    // Retires earlier contract versions (@prefix, or @prefix_v...) once the receiver queue holds nothing sent under them: ends their dialogs, unbinds and drops them,
+    // then drops @prefix/ message types no contract uses any more. Runs after the trigger is recreated, in the same transaction, so no write can still be using an old dialog.
+    public const string RetireOldContracts = @"SET NOCOUNT ON;
+DECLARE @retired TABLE ([name] SYSNAME);
+DECLARE @name SYSNAME, @id INT, @handle UNIQUEIDENTIFIER, @pending INT, @sql NVARCHAR(MAX);
+DECLARE contracts CURSOR LOCAL FAST_FORWARD FOR
+    SELECT c.name, c.service_contract_id FROM sys.service_contracts c WITH (NOLOCK)
+    WHERE c.name <> @contract AND (c.name = @prefix OR (LEN(c.name) = LEN(@prefix) + 10 AND LEFT(c.name, LEN(@prefix + N'_v')) = @prefix + N'_v' AND RIGHT(c.name, 8) NOT LIKE N'%[^0-9a-f]%'));
+OPEN contracts;
+FETCH NEXT FROM contracts INTO @name, @id;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    SET @sql = N'SELECT @pending = COUNT(*) FROM ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@queue) + N' WITH (NOLOCK) WHERE service_contract_name = @name;';
+    IF @sql IS NULL
+    BEGIN
+        RAISERROR(N'SqlTableDependency: object name exceeds 128 characters.', 16, 1);
+        RETURN;
+    END
+    SET @pending = 0;
+    IF OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@queue)) IS NOT NULL
+        EXEC sp_executesql @sql, N'@pending INT OUTPUT, @name SYSNAME', @pending OUTPUT, @name;
+    IF @pending = 0
+    BEGIN
+        WHILE 1 = 1
+        BEGIN
+            SELECT TOP (1) @handle = conversation_handle FROM sys.conversation_endpoints WITH (NOLOCK) WHERE service_contract_id = @id;
+            IF @@ROWCOUNT = 0 BREAK;
+            END CONVERSATION @handle WITH CLEANUP;
+        END
+        IF EXISTS (SELECT 1 FROM sys.service_contract_usages u WITH (NOLOCK) JOIN sys.services s WITH (NOLOCK) ON s.service_id = u.service_id WHERE s.name = @service AND u.service_contract_id = @id)
+        BEGIN
+            SET @sql = N'ALTER SERVICE ' + QUOTENAME(@service) + N' (DROP CONTRACT ' + QUOTENAME(@name) + N');';
+            EXEC sp_executesql @sql;
+        END
+        SET @sql = N'DROP CONTRACT ' + QUOTENAME(@name) + N';';
+        EXEC sp_executesql @sql;
+        INSERT INTO @retired VALUES (@name);
+    END
+    FETCH NEXT FROM contracts INTO @name, @id;
+END
+CLOSE contracts;
+DEALLOCATE contracts;
+
+IF EXISTS (SELECT 1 FROM @retired)
+BEGIN
+    DECLARE types CURSOR LOCAL FAST_FORWARD FOR
+        SELECT mt.name FROM sys.service_message_types mt WITH (NOLOCK)
+        WHERE LEFT(mt.name, LEN(@prefix + N'/')) = @prefix + N'/'
+            AND NOT EXISTS (SELECT 1 FROM sys.service_contract_message_usages u WITH (NOLOCK) WHERE u.message_type_id = mt.message_type_id);
+    OPEN types;
+    FETCH NEXT FROM types INTO @name;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        SET @sql = N'DROP MESSAGE TYPE ' + QUOTENAME(@name) + N';';
+        EXEC sp_executesql @sql;
+        FETCH NEXT FROM types INTO @name;
+    END
+    CLOSE types;
+    DEALLOCATE types;
+END
+
+SELECT [name] FROM @retired;";
 
     // @schema = broker schema; @queue = sender queue; @procedure = activation procedure; @executeAs = SELF, OWNER or a user name.
     // @executeAsIsQuoted distinguishes a principal literally named SELF or OWNER from those keywords.
@@ -341,6 +428,11 @@ WHERE NOT EXISTS (SELECT 1 FROM sys.services WITH (NOLOCK) WHERE name = s.[name]
 
 IF NOT EXISTS (SELECT 1 FROM sys.service_contracts WITH (NOLOCK) WHERE name = @contract)
     INSERT INTO @issues VALUES (N'Contract', @contract, N'Missing');
+ELSE IF EXISTS (SELECT 1 FROM sys.services WITH (NOLOCK) WHERE name = @receiver) AND NOT EXISTS (SELECT 1 FROM sys.service_contract_usages u WITH (NOLOCK)
+        JOIN sys.services sv WITH (NOLOCK) ON sv.service_id = u.service_id
+        JOIN sys.service_contracts c WITH (NOLOCK) ON c.service_contract_id = u.service_contract_id
+        WHERE sv.name = @receiver AND c.name = @contract)
+    INSERT INTO @issues VALUES (N'Contract', @contract, N'Disabled');
 
 DECLARE @xml XML = @messages;
 INSERT INTO @issues

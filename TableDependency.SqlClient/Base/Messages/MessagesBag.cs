@@ -39,6 +39,7 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
     private readonly string _endMessageSignature = endMessageSignature;
     private readonly ICollection<string> _processableMessages = processableMessages;
     private readonly IList<string> _startMessagesSignature = startMessagesSignature;
+    private readonly string _columnMessagePrefix = endMessageSignature[..(endMessageSignature.LastIndexOf('/') + 1)];
 
     public Encoding Encoding { get; } = encoding;
     public ChangeType MessageType { get; private set; }
@@ -79,11 +80,24 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
             throw new MessageMisalignedException($"Received {message.MessageType} message while current status is {MessagesBagStatus.Ready}.");
 
         if (!_processableMessages.Contains(message.MessageType))
+        {
+            // A column the model no longer maps, queued under an earlier contract version before a deploy: skip it, the rest of the change still applies.
+            if (IsColumnMessage(message.MessageType))
+                return Status;
             throw new MessageMisalignedException($"Queue containing a message type not expected [{message.MessageType}].");
+        }
 
         Messages.Add(message);
 
         return Status = MessagesBagStatus.Collecting;
+    }
+
+    private bool IsColumnMessage(string messageType)
+    {
+        if (!messageType.StartsWith(_columnMessagePrefix, StringComparison.Ordinal))
+            return false;
+        var rest = messageType[_columnMessagePrefix.Length..];
+        return rest.Length > 0 && !rest.StartsWith("StartMessage", StringComparison.Ordinal) && !rest.StartsWith("EndMessage", StringComparison.Ordinal);
     }
 
     private static ChangeType GetMessageType(string rawMessageType)
