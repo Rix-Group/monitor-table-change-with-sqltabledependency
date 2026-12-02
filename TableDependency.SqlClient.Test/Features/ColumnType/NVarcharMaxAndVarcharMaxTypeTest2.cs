@@ -46,6 +46,7 @@ public class NVarcharMaxAndVarcharMaxType2Model
 public class NVarcharMaxAndVarcharMaxTypeTest2(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private static readonly string TableName = typeof(NVarcharMaxAndVarcharMaxType2Model).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (NVarcharMaxAndVarcharMaxType2Model, NVarcharMaxAndVarcharMaxType2Model)> _checkValues = [];
 
     public override async ValueTask InitializeAsync()
@@ -86,7 +87,7 @@ public class NVarcharMaxAndVarcharMaxTypeTest2(DatabaseFixture databaseFixture) 
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -106,6 +107,7 @@ public class NVarcharMaxAndVarcharMaxTypeTest2(DatabaseFixture databaseFixture) 
     {
         _checkValues[e.ChangeType].Item2.VarcharMaxColumn = e.Entity.VarcharMaxColumn;
         _checkValues[e.ChangeType].Item2.NvarcharMaxColumn = e.Entity.NvarcharMaxColumn;
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent1()

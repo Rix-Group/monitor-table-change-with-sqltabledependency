@@ -46,6 +46,7 @@ public class XmlAsStringSqlServerTest(DatabaseFixture databaseFixture) : SqlTabl
     }
 
     private static readonly string TableName = typeof(XmlAsStringSqlServerTestModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (XmlAsStringSqlServerTestModel, XmlAsStringSqlServerTestModel)> _checkValues = [];
     private readonly Dictionary<ChangeType, (XmlAsStringSqlServerTestModel, XmlAsStringSqlServerTestModel)> _checkValuesOld = [];
 
@@ -99,7 +100,7 @@ public class XmlAsStringSqlServerTest(DatabaseFixture databaseFixture) : SqlTabl
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -140,7 +141,7 @@ public class XmlAsStringSqlServerTest(DatabaseFixture databaseFixture) : SqlTabl
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -180,6 +181,7 @@ public class XmlAsStringSqlServerTest(DatabaseFixture databaseFixture) : SqlTabl
         {
             _checkValuesOld.Remove(e.ChangeType);
         }
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent1()

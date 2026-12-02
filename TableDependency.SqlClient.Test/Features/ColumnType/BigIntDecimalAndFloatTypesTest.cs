@@ -44,6 +44,7 @@ public class BigIntDecimalAndFloatTypesTestSqlServerModel
 public class BigIntDecimalAndFloatTypesTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private static readonly string TableName = typeof(BigIntDecimalAndFloatTypesTestSqlServerModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (BigIntDecimalAndFloatTypesTestSqlServerModel, BigIntDecimalAndFloatTypesTestSqlServerModel)> _checkValues = [];
     private readonly Dictionary<ChangeType, (BigIntDecimalAndFloatTypesTestSqlServerModel, BigIntDecimalAndFloatTypesTestSqlServerModel)> _checkValuesOld = [];
 
@@ -101,7 +102,7 @@ public class BigIntDecimalAndFloatTypesTest(DatabaseFixture databaseFixture) : S
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -145,7 +146,7 @@ public class BigIntDecimalAndFloatTypesTest(DatabaseFixture databaseFixture) : S
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -200,6 +201,7 @@ public class BigIntDecimalAndFloatTypesTest(DatabaseFixture databaseFixture) : S
         {
             _checkValuesOld.Remove(e.ChangeType);
         }
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

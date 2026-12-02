@@ -142,11 +142,14 @@ public class OldTypesTest(DatabaseFixture databaseFixture) : SqlTableDependencyB
             { ChangeType.Update, new() }
         };
 
+        var notificationCount = 0;
+
         void TableDependency_Changed(RecordChangedEventArgs<TModel> e)
         {
             checkValues[e.ChangeType].Value = e.Entity.Value;
             if (e.OldEntity is not null)
                 checkOldValues[e.ChangeType].Value = e.OldEntity.Value;
+            Interlocked.Increment(ref notificationCount);
         }
 
         async Task ModifyTableContent()
@@ -192,7 +195,7 @@ public class OldTypesTest(DatabaseFixture databaseFixture) : SqlTableDependencyB
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

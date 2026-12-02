@@ -101,7 +101,7 @@ public class EventForAllColumnsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_counter >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -145,7 +145,7 @@ public class EventForAllColumnsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_counter >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

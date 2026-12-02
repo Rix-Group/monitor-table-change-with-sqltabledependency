@@ -99,6 +99,8 @@ public class ModelWithAnnotationUsedWithConstructorParameterTest(DatabaseFixture
 
             // ACT
             await ModifyTableContent();
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _counter) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            // The Name-only update is filtered by updateOf; this short wait proves it does not arrive.
             await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         }
         finally

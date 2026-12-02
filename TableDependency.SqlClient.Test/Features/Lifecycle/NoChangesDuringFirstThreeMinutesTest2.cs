@@ -85,7 +85,7 @@ public class NoChangesDuringFirstThreeMinutesTest2(DatabaseFixture databaseFixtu
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_counter >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             // ASSERT
             Assert.Equal(3, _counter);

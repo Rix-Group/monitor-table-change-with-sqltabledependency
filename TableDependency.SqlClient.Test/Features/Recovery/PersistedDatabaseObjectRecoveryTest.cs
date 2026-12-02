@@ -109,7 +109,7 @@ public class PersistedDatabaseObjectRecoveryTest(DatabaseFixture databaseFixture
 
             // Test insert
             await ExecuteNonQueryAsync(sqlCommand, $"INSERT INTO {TableName} (Name) VALUES ('test')");
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(changeCounter >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(1, changeCounter);
 
             await tableDependency.StopAsync();
@@ -169,7 +169,7 @@ public class PersistedDatabaseObjectRecoveryTest(DatabaseFixture databaseFixture
             Assert.Equal(baselineCounts, restoredCounts);
 
             await ExecuteNonQueryAsync(sqlCommand, $"INSERT INTO {TableName} (Name) VALUES ('test')");
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(changeCounter >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(2, changeCounter);
         }
         finally

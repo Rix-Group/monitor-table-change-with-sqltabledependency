@@ -40,6 +40,7 @@ public class SysnameTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
     }
 
     private static readonly string TableName = typeof(SysnameTypeModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, SysnameTypeModel> _checkValues = [];
 
     public override async ValueTask InitializeAsync()
@@ -86,7 +87,7 @@ public class SysnameTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -104,7 +105,10 @@ public class SysnameTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
     }
 
     private void TableDependency_Changed(RecordChangedEventArgs<SysnameTypeModel> e)
-        => _checkValues[e.ChangeType].Name = e.Entity.Name;
+    {
+        _checkValues[e.ChangeType].Name = e.Entity.Name;
+        Interlocked.Increment(ref _notificationCount);
+    }
 
     private async Task ModifyTableContent()
     {

@@ -87,7 +87,7 @@ public class MassiveChangesTest(DatabaseFixture databaseFixture) : SqlTableDepen
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Values.All(l => l.Count >= ChangesNumber)), TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
         }
         finally
         {

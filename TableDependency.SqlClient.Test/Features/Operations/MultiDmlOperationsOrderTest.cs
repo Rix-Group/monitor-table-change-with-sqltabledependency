@@ -86,7 +86,7 @@ public class MultiDmlOperationsOrderTest(DatabaseFixture databaseFixture) : SqlT
 
             // ACT
             await MultiInsertOperation1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Count >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -116,7 +116,7 @@ public class MultiDmlOperationsOrderTest(DatabaseFixture databaseFixture) : SqlT
 
             // ACT
             await MultiInsertOperation2();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Count >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

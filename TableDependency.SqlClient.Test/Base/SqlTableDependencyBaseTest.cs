@@ -88,7 +88,7 @@ public abstract class SqlTableDependencyBaseTest(DatabaseFixture databaseFixture
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(2), timeoutCts.Token);
+                await Task.Delay(TimeSpan.FromMilliseconds(200), timeoutCts.Token);
             }
             catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
             {

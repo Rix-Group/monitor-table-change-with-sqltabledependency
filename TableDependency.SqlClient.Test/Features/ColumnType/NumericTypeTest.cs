@@ -41,6 +41,7 @@ public class NumericTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
     }
 
     private static readonly string TableName = typeof(NumericTypeModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, NumericTypeModel> _checkValues = [];
 
     public override async ValueTask InitializeAsync()
@@ -87,7 +88,7 @@ public class NumericTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -105,7 +106,10 @@ public class NumericTypeTest(DatabaseFixture databaseFixture) : SqlTableDependen
     }
 
     private void TableDependency_Changed(RecordChangedEventArgs<NumericTypeModel> e)
-        => _checkValues[e.ChangeType].Value = e.Entity.Value;
+    {
+        _checkValues[e.ChangeType].Value = e.Entity.Value;
+        Interlocked.Increment(ref _notificationCount);
+    }
 
     private async Task ModifyTableContent()
     {

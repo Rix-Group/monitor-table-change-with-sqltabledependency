@@ -44,6 +44,7 @@ public class DateTypeTestModel
 public class DateTypeTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private static readonly string TableName = typeof(DateTypeTestModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (DateTypeTestModel, DateTypeTestModel)> _checkValues = [];
     private readonly Dictionary<ChangeType, (DateTypeTestModel, DateTypeTestModel)> _checkValuesOld = [];
 
@@ -96,7 +97,7 @@ public class DateTypeTest(DatabaseFixture databaseFixture) : SqlTableDependencyB
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -150,6 +151,7 @@ public class DateTypeTest(DatabaseFixture databaseFixture) : SqlTableDependencyB
         {
             _checkValuesOld.Remove(e.ChangeType);
         }
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

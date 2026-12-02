@@ -40,6 +40,7 @@ public class TimestampTypeTest(DatabaseFixture databaseFixture) : SqlTableDepend
     }
 
     private static readonly string TableName = typeof(TimestampTypeModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, byte[]> _checkValues = [];
     private readonly Dictionary<ChangeType, byte[]?> _checkOldValues = [];
 
@@ -82,7 +83,7 @@ public class TimestampTypeTest(DatabaseFixture databaseFixture) : SqlTableDepend
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -107,6 +108,7 @@ public class TimestampTypeTest(DatabaseFixture databaseFixture) : SqlTableDepend
     {
         _checkValues[e.ChangeType] = e.Entity.Version;
         _checkOldValues[e.ChangeType] = e.OldEntity?.Version;
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

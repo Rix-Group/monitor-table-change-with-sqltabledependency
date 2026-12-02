@@ -113,7 +113,7 @@ public class MultiDmlOperationsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await MultiDeleteOperation();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_modifiedValues.Count >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -162,6 +162,8 @@ public class MultiDmlOperationsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await MultiUpdateOperation("VELIA");
+            await PollUntilAsync(() => Task.FromResult(_modifiedValues.Count >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            // Kept fixed: proves the unchanged VELIA row raises no third notification.
             await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         }
         finally
@@ -210,7 +212,7 @@ public class MultiDmlOperationsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await MultiUpdateOperation("xxx");
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_modifiedValues.Count >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -248,7 +250,7 @@ public class MultiDmlOperationsTest(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await MultiInsertOperation();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_modifiedValues.Count >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

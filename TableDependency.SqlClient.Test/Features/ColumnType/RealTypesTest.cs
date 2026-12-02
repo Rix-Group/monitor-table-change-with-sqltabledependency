@@ -41,6 +41,7 @@ public class RealTypesTestSqlServerModel
 public class RealTypesTestSqlServer(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private static readonly string TableName = typeof(RealTypesTestSqlServerModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (RealTypesTestSqlServerModel, RealTypesTestSqlServerModel)> _checkValues = [];
 
     public override async ValueTask InitializeAsync()
@@ -82,7 +83,7 @@ public class RealTypesTestSqlServer(DatabaseFixture databaseFixture) : SqlTableD
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -100,7 +101,10 @@ public class RealTypesTestSqlServer(DatabaseFixture databaseFixture) : SqlTableD
     }
 
     private void TableDependency_Changed(RecordChangedEventArgs<RealTypesTestSqlServerModel> e)
-        => _checkValues[e.ChangeType].Item2.RealColumn = e.Entity.RealColumn;
+    {
+        _checkValues[e.ChangeType].Item2.RealColumn = e.Entity.RealColumn;
+        Interlocked.Increment(ref _notificationCount);
+    }
 
     private async Task ModifyTableContent()
     {

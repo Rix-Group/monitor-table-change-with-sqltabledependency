@@ -48,6 +48,7 @@ public class NVarcharMaxAndVarcharMaxModel2
 public class XmlNVarcharMaxAndVarcharMaxType2(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private const string TableName = "AXXTest";
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (NVarcharMaxAndVarcharMaxModel2, NVarcharMaxAndVarcharMaxModel2)> _checkValues = [];
 
     public override async ValueTask InitializeAsync()
@@ -89,7 +90,7 @@ public class XmlNVarcharMaxAndVarcharMaxType2(DatabaseFixture databaseFixture) :
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -109,6 +110,7 @@ public class XmlNVarcharMaxAndVarcharMaxType2(DatabaseFixture databaseFixture) :
     {
         _checkValues[ChangeType.Insert].Item2.VarcharMaxColumn = e.Entity.VarcharMaxColumn;
         _checkValues[ChangeType.Insert].Item2.NvarcharMaxColumn = e.Entity.NvarcharMaxColumn;
+        Interlocked.Increment(ref _notificationCount);
     }
 
     public static SqlXml ConvertString2SqlXml(string xmlData)

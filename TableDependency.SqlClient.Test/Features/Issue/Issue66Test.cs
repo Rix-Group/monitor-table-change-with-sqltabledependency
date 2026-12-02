@@ -120,7 +120,7 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues1[ChangeType.Delete].Count >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -173,7 +173,7 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent2();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues2[ChangeType.Delete].Count >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -224,7 +224,7 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent2();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues2[ChangeType.Delete].Count >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -276,7 +276,7 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues1[ChangeType.Delete].Count >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -339,7 +339,7 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent5();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues2[ChangeType.Delete].Count >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -405,6 +405,8 @@ public class Issue66Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent5();
+            await PollUntilAsync(() => Task.FromResult(_checkValues2[ChangeType.Update].Count >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            // Kept fixed: proves the later update and the delete are not delivered.
             await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         }
         finally

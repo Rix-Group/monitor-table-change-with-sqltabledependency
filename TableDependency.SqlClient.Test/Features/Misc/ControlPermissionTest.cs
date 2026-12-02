@@ -158,7 +158,7 @@ public class ControlPermissionTest(DatabaseFixture databaseFixture) : SqlTableDe
             // ACT - listen
             await tableDependency.StartAsync(ct: ct);
             await ModifyTableContent(ct);
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            await PollUntilAsync(() => Task.FromResult(_changes[ChangeType.Insert] >= 1 && _changes[ChangeType.Update] >= 1 && _changes[ChangeType.Delete] >= 1), TimeSpan.FromSeconds(30), ct);
             await tableDependency.StopAsync();
 
             // ASSERT - listen

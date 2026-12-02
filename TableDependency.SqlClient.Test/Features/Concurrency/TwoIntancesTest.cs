@@ -111,7 +111,7 @@ public class TwoIntancesTest(DatabaseFixture databaseFixture) : SqlTableDependen
             var t2 = ModifyTableContent2();
 
             await Task.WhenAll(t1, t2);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues1.Values.Sum(l => l.Count) + _checkValues2.Values.Sum(l => l.Count) >= 300), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

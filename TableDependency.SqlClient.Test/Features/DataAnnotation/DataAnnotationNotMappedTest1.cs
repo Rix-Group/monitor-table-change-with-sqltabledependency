@@ -97,7 +97,7 @@ public class DataAnnotationNotMappedTest1(DatabaseFixture databaseFixture) : Sql
 
             // ACT
             await ModifyTableContentTest1Async();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _counter) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

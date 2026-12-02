@@ -127,7 +127,7 @@ public class MergeTest(DatabaseFixture databaseFixture) : SqlTableDependencyBase
 
             // ACT
             await MergeOperation();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_insertedValues is not null && _modifiedValues is not null && _deletedValues is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
