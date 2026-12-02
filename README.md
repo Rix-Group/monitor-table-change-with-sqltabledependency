@@ -207,6 +207,12 @@ await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependenc
 
 A persisted listener delivers each change at least once. Its receive is committed only after the change has been dispatched, so a stop, a dropped connection or a crash puts undelivered changes back on the queue for the next listener with the same `persistentId`, and a subscriber that throws gets the same change again after restart. A change can therefore arrive twice; deduplicate with `e.ChangeId`, a `Guid` the trigger gives each changed row that stays the same on every redelivery (null for a change queued by a trigger created before 11.0.4; the next `StartAsync` upgrades the trigger).
 
+**Changing the model of a persisted listener.** You can add or remove mapped columns and redeploy with the same `persistentId`. Changes made while the old build was stopped are still delivered to the new one: a removed column is skipped, and an added column arrives with its default value. Each model gets its own contract (`{prefix}_v{hash}`). The old contract stays bound to the receiver queue until its notifications are delivered, and the next `StartAsync` after that removes it. Releases before 11.0.5 kept a single contract, so a model change made every write to the table fail with `message type ... is not part of the service contract`.
+
+**SQL Server restarts.** A persisted listener rides through a SQL Server restart or failover. It reports `Reconnecting`, reconnects with backoff for up to `ReconnectTimeout` (30 minutes by default), and then delivers the changes made in the meantime.
+
+**Retiring a persisted listener.** Stopping a persisted listener leaves its trigger on the table and keeps queueing every change. When you stop using it for good, call `DropDatabaseObjectsAsync()`. While the listener is stopped, its trigger also depends on its broker objects: if someone drops the contract or the sender service, or drops a mapped column from the table, writes to the table fail until the listener starts again and repairs them. The library chooses that over silently losing a notification.
+
 #### Get all columns of a table with ExpandoObject
 ```C#
 await using var dep = await SqlTableDependency<ExpandoObject>.CreateSqlTableDependencyAsync(
