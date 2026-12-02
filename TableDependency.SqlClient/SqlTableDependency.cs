@@ -34,6 +34,7 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Dynamic;
 using System.Globalization;
 using System.Linq;
@@ -115,6 +116,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     internal volatile bool _shuttingDown;
     private PosixSignalRegistration[] _shutdownSignalRegistrations = [];
     private string[] _processableMessages = [];
+    private string? _contractName;
     private readonly bool _persisted;
     private readonly bool _isExpando;
     private bool _supportOldTypes;
@@ -141,6 +143,9 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     public CultureInfo CultureInfo { get; set; } = CultureInfo.CurrentCulture;
     public Encoding Encoding { get; set; } = Encoding.Unicode;
     public string NamingPrefix { get; }
+
+    // Contracts are immutable, so each model's message set gets its own; old versions are retired once their queued notifications are delivered.
+    public string ContractName => _contractName ??= BuildContractName();
     public TableDependencyStatus Status { get; private set; }
     public string SchemaName { get; }
     public string TableName { get; }
@@ -560,7 +565,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             ("@trigger", $"tr_{NamingPrefix}_Sender"),
             ("@receiver", $"{NamingPrefix}_Receiver"),
             ("@sender", $"{NamingPrefix}_Sender"),
-            ("@contract", NamingPrefix),
+            ("@contract", ContractName),
             ("@messages", BuildContractMessagesXml()),
             ("@procedure", $"{NamingPrefix}_QueueActivationSender"),
             ("@handle", _persisted || handle == Guid.Empty ? null : handle));
@@ -791,8 +796,8 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         }
 
         // Contract
-        await PrepareCommand(sqlCommand, SqlScripts.CreateContract, ("@contract", NamingPrefix), ("@messages", BuildContractMessagesXml())).ExecuteNonQueryAsync(ct);
-        LogDebug("Contract {NamingPrefix} created.", (nameof(NamingPrefix), NamingPrefix));
+        await PrepareCommand(sqlCommand, SqlScripts.CreateContract, ("@contract", ContractName), ("@messages", BuildContractMessagesXml())).ExecuteNonQueryAsync(ct);
+        LogDebug("Contract {ContractName} created.", (nameof(ContractName), ContractName));
 
         // Queues (broker schema)
         await PrepareCommand(sqlCommand, SqlScripts.CreateQueue, ("@schema", DefaultBrokerSchemaName), ("@queue", $"{NamingPrefix}_Receiver")).ExecuteNonQueryAsync(ct);
@@ -822,7 +827,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             ("@authorization", authorization),
             ("@schema", DefaultBrokerSchemaName),
             ("@queue", $"{NamingPrefix}_Receiver"),
-            ("@contract", NamingPrefix)).ExecuteNonQueryAsync(ct);
+            ("@contract", ContractName)).ExecuteNonQueryAsync(ct);
+        await PrepareCommand(sqlCommand, SqlScripts.AddServiceContract,
+            ("@service", $"{NamingPrefix}_Receiver"),
+            ("@contract", ContractName)).ExecuteNonQueryAsync(ct);
         LogDebug("Service broker {NamingPrefix}_Receiver created.", (nameof(NamingPrefix), NamingPrefix));
 
         // Activation Store Procedure
@@ -861,6 +869,9 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             ("@trigger", $"tr_{NamingPrefix}_Sender"),
             ("@table", TableName)).ExecuteNonQueryAsync(ct);
 
+        if (!repair)
+            await RetireOldContractsAsync(sqlCommand, ct);
+
         // Associate Activation Store Procedure to sender queue. Quoted names stay distinct from SELF and OWNER keywords.
         var (executeAs, executeAsIsQuoted) = NormalizeQueueExecuteAs(QueueExecuteAs);
         await PrepareCommand(sqlCommand, SqlScripts.ActivateQueue,
@@ -896,13 +907,41 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
 
         await using var sqlCommand = PrepareCommand(sqlConnection.CreateCommand(), SqlScripts.SelectActiveInitiatorConversation,
             ("@farService", $"{NamingPrefix}_Receiver"),
-            ("@localService", $"{NamingPrefix}_Sender"));
+            ("@localService", $"{NamingPrefix}_Sender"),
+            ("@contract", ContractName));
 
         ConversationHandle = await sqlCommand.ExecuteScalarAsync(ct) is Guid handle
             ? handle
             : await BeginConversationAsync(sqlCommand, ct);
 
         LogInformation("Using persisted database objects with naming {NamingPrefix}.", (nameof(NamingPrefix), NamingPrefix));
+    }
+
+    private string BuildContractName()
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", BuildProcessableMessagesList()))))[..8].ToLowerInvariant();
+        var name = $"{NamingPrefix}_v{hash}";
+        return name.Length <= 128
+            ? name
+            : throw new ArgumentException($"Schema, table and persistent id are too long: the contract name '{name}' exceeds SQL Server's 128 characters. Shorten the persistent id.");
+    }
+
+    private async Task RetireOldContractsAsync(SqlCommand sqlCommand, CancellationToken ct)
+    {
+        List<string> retired = [];
+        await using (var reader = await PrepareCommand(sqlCommand, SqlScripts.RetireOldContracts,
+            ("@prefix", NamingPrefix),
+            ("@contract", ContractName),
+            ("@service", $"{NamingPrefix}_Receiver"),
+            ("@schema", DefaultBrokerSchemaName),
+            ("@queue", $"{NamingPrefix}_Receiver")).ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+                retired.Add(reader.GetString(0));
+        }
+
+        if (retired.Count > 0)
+            LogInformation("Retired drained contract version(s) {Contracts}.", ("Contracts", string.Join(", ", retired)));
     }
 
     private async Task CreateTriggerAsync(SqlCommand sqlCommand, Guid conversationHandle, CancellationToken ct)
@@ -933,10 +972,11 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
               + $"SELECT TOP(1) @conversationHandle = conversation_handle{Environment.NewLine}"
               + "FROM sys.conversation_endpoints WITH (NOLOCK)" + Environment.NewLine
               + $"WHERE far_service = N'{NamingPrefix}_Receiver' AND is_initiator = 1 AND state_desc NOT IN ('CLOSED', 'ERROR')"
-              + $" AND service_id = (SELECT service_id FROM sys.services WITH (NOLOCK) WHERE name = N'{NamingPrefix}_Sender');{Environment.NewLine}"
+              + $" AND service_id = (SELECT service_id FROM sys.services WITH (NOLOCK) WHERE name = N'{NamingPrefix}_Sender')"
+              + $" AND service_contract_id = (SELECT service_contract_id FROM sys.service_contracts WITH (NOLOCK) WHERE name = N'{ContractName}');{Environment.NewLine}"
               + "IF @conversationHandle IS NULL" + Environment.NewLine
               + "BEGIN" + Environment.NewLine
-              + $"    BEGIN DIALOG CONVERSATION @conversationHandle FROM SERVICE [{NamingPrefix}_Sender] TO SERVICE '{NamingPrefix}_Receiver' ON CONTRACT [{NamingPrefix}] WITH ENCRYPTION = OFF;{Environment.NewLine}"
+              + $"    BEGIN DIALOG CONVERSATION @conversationHandle FROM SERVICE [{NamingPrefix}_Sender] TO SERVICE '{NamingPrefix}_Receiver' ON CONTRACT [{ContractName}] WITH ENCRYPTION = OFF;{Environment.NewLine}"
               + "END"
             : $"DECLARE @conversationHandle UNIQUEIDENTIFIER = '{conversationHandle}';{Environment.NewLine}"
               + "IF NOT EXISTS (SELECT 1 FROM sys.conversation_endpoints WHERE conversation_handle = @conversationHandle)" + Environment.NewLine
@@ -1156,7 +1196,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         var result = await PrepareCommand(sqlCommand, SqlScripts.BeginConversation,
             ("@sender", $"{NamingPrefix}_Sender"),
             ("@receiver", $"{NamingPrefix}_Receiver"),
-            ("@contract", NamingPrefix)).ExecuteScalarAsync(ct);
+            ("@contract", ContractName)).ExecuteScalarAsync(ct);
 
         return result is Guid conversationHandler && conversationHandler != Guid.Empty
             ? conversationHandler
@@ -1595,10 +1635,36 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             string.Format(_endMessageTemplate, NamingPrefix),
             processableMessages);
 
+    // A restart or failover leaves pooled connections dead and resets the first new ones for a moment; the script is idempotent and transactional, so retry rather than leak the objects.
     public async Task DropDatabaseObjectsAsync()
     {
         using var activity = StartActivity(nameof(DropDatabaseObjectsAsync));
 
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DropDatabaseObjectsOnceAsync();
+                return;
+            }
+            catch (SqlException exception) when (attempt < DropAttempts && IsConnectionFault(exception))
+            {
+                LogWarning(exception, "Dropping database objects {NamingPrefix} lost its connection on attempt {Attempt}; retrying.", (nameof(NamingPrefix), NamingPrefix), ("Attempt", attempt));
+                SqlConnection.ClearPool(new SqlConnection(_connectionString));
+                await Task.Delay(TimeSpan.FromSeconds(attempt));
+            }
+        }
+    }
+
+    private const int DropAttempts = 5;
+
+    // Severity 20+ ends the connection; the rest are transport failures (resets, timeouts, broken pipes) and an Azure SQL failover.
+    private static bool IsConnectionFault(SqlException exception)
+        => exception.Class >= 20 || exception.Number is -2 or 53 or 64 or 121 or 233 or 10053 or 10054 or 10060 or 40613
+           || exception.InnerException is System.ComponentModel.Win32Exception or System.Net.Sockets.SocketException or System.IO.IOException;
+
+    private async Task DropDatabaseObjectsOnceAsync()
+    {
         await using var sqlConnection = new SqlConnection(_connectionString);
         await sqlConnection.OpenAsync();
 

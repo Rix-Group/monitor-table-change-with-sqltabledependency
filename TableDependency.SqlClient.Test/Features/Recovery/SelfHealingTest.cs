@@ -344,7 +344,7 @@ public sealed class SelfHealingTest(DatabaseFixture databaseFixture) : SqlTableD
         => ExecuteAsync($"DROP TRIGGER [dbo].[tr_{naming}_Sender];" +
             $" DROP SERVICE [{naming}_Receiver]; DROP SERVICE [{naming}_Sender];" +
             $" DROP QUEUE [{BrokerSchemaName}].[{naming}_Receiver]; DROP QUEUE [{BrokerSchemaName}].[{naming}_Sender];" +
-            $" DROP PROCEDURE [{BrokerSchemaName}].[{naming}_QueueActivationSender]; DROP CONTRACT [{naming}];");
+            $" DROP PROCEDURE [{BrokerSchemaName}].[{naming}_QueueActivationSender]; DECLARE @c SYSNAME, @s NVARCHAR(400); WHILE 1 = 1 BEGIN SELECT TOP (1) @c = name FROM sys.service_contracts WITH (NOLOCK) WHERE (name = N'{naming}' OR (LEN(name) = LEN(N'{naming}') + 10 AND LEFT(name, LEN(N'{naming}_v')) = N'{naming}_v')); IF @@ROWCOUNT = 0 BREAK; SET @s = N'DROP CONTRACT ' + QUOTENAME(@c); EXEC (@s); END;");
 
     private async Task ExecuteAsync(string sql)
     {

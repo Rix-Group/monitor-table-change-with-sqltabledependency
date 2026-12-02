@@ -47,6 +47,7 @@ public class BinaryBitCharVarbinaryTypesModel
 public class BinaryBitCharVarbinaryTypesTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private const string TableName = "Test";
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (BinaryBitCharVarbinaryTypesModel, BinaryBitCharVarbinaryTypesModel)> _checkValues = [];
     private readonly Dictionary<ChangeType, (BinaryBitCharVarbinaryTypesModel, BinaryBitCharVarbinaryTypesModel)> _checkValuesOld = [];
 
@@ -105,7 +106,7 @@ public class BinaryBitCharVarbinaryTypesTest(DatabaseFixture databaseFixture) : 
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -157,7 +158,7 @@ public class BinaryBitCharVarbinaryTypesTest(DatabaseFixture databaseFixture) : 
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -222,6 +223,7 @@ public class BinaryBitCharVarbinaryTypesTest(DatabaseFixture databaseFixture) : 
         {
             _checkValuesOld.Remove(e.ChangeType);
         }
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

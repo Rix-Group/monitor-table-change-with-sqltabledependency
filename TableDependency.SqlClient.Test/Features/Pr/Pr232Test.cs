@@ -87,7 +87,7 @@ public class Pr232(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest
             // Check stop doesn't drop objects and conversation
             await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_changes[ChangeType.Insert] >= 1 && _changes[ChangeType.Update] >= 1 && _changes[ChangeType.Delete] >= 1), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             // ASSERT
             Assert.Equal(1, _changes[ChangeType.Insert]);
@@ -101,7 +101,7 @@ public class Pr232(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest
             // Modify data, restart conversation
             await ModifyTableContent();
             await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_changes[ChangeType.Insert] >= 2 && _changes[ChangeType.Update] >= 2 && _changes[ChangeType.Delete] >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(2, _changes[ChangeType.Insert]);
             Assert.Equal(2, _changes[ChangeType.Update]);
             Assert.Equal(2, _changes[ChangeType.Delete]);
@@ -118,7 +118,7 @@ public class Pr232(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest
             Assert.False(await AreAllDbObjectDisposedAsync(naming, TestContext.Current.CancellationToken));
             await ModifyTableContent();
             await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_changes[ChangeType.Insert] >= 3 && _changes[ChangeType.Update] >= 3 && _changes[ChangeType.Delete] >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(3, _changes[ChangeType.Insert]);
             Assert.Equal(3, _changes[ChangeType.Update]);
             Assert.Equal(3, _changes[ChangeType.Delete]);

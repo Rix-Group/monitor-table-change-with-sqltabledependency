@@ -112,7 +112,9 @@ public class EventForSpecificColumnsTest(DatabaseFixture databaseFixture) : SqlT
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_counter >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            // Short settle stays so a filtered-out or extra notification arriving late is still caught.
+            await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -164,7 +166,9 @@ public class EventForSpecificColumnsTest(DatabaseFixture databaseFixture) : SqlT
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_counter >= 2), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            // Short settle stays so a filtered-out or extra notification arriving late is still caught.
+            await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         }
         finally
         {

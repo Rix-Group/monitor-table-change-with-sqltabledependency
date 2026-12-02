@@ -139,7 +139,7 @@ public class Issue53Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues1.Values.All(v => v.Item2.Id == v.Item1.Id && v.Item2.Sex == v.Item1.Sex)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -175,7 +175,7 @@ public class Issue53Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent2();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues2.Values.All(v => v.Item2.Id == v.Item1.Id && v.Item2.Sex == v.Item1.Sex)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -211,7 +211,7 @@ public class Issue53Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent3();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues3.Values.All(v => v.Item2.Id == v.Item1.Id && v.Item2.Sex == v.Item1.Sex)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -247,7 +247,7 @@ public class Issue53Test(DatabaseFixture databaseFixture) : SqlTableDependencyBa
 
             // ACT
             await ModifyTableContent4();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues4.Values.All(v => v.Item2.Id == v.Item1.Id && v.Item2.Sex == v.Item1.Sex)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

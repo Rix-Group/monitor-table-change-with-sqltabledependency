@@ -40,6 +40,7 @@ public class VectorTypeTest(DatabaseFixture databaseFixture) : SqlTableDependenc
     }
 
     private static readonly string TableName = typeof(VectorTypeModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, VectorTypeModel> _checkValues = [];
     private readonly Dictionary<ChangeType, VectorTypeModel?> _checkOldValues = [];
 
@@ -88,7 +89,7 @@ public class VectorTypeTest(DatabaseFixture databaseFixture) : SqlTableDependenc
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -110,6 +111,7 @@ public class VectorTypeTest(DatabaseFixture databaseFixture) : SqlTableDependenc
     {
         _checkValues[e.ChangeType] = e.Entity;
         _checkOldValues[e.ChangeType] = e.OldEntity;
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

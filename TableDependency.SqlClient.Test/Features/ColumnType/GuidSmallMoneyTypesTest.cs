@@ -47,6 +47,7 @@ public class GuidSmallMoneyTypesModel
 public class GuidSmallMoneyTypesTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
     private static readonly string TableName = typeof(GuidSmallMoneyTypesModel).Name;
+    private int _notificationCount;
     private readonly Dictionary<ChangeType, (GuidSmallMoneyTypesModel, GuidSmallMoneyTypesModel)> _checkValues = [];
     private readonly Dictionary<ChangeType, (GuidSmallMoneyTypesModel, GuidSmallMoneyTypesModel)> _checkValuesOld = [];
 
@@ -105,7 +106,7 @@ public class GuidSmallMoneyTypesTest(DatabaseFixture databaseFixture) : SqlTable
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -161,7 +162,7 @@ public class GuidSmallMoneyTypesTest(DatabaseFixture databaseFixture) : SqlTable
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(Volatile.Read(ref _notificationCount) >= 3), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -231,6 +232,7 @@ public class GuidSmallMoneyTypesTest(DatabaseFixture databaseFixture) : SqlTable
         {
             _checkValuesOld.Remove(e.ChangeType);
         }
+        Interlocked.Increment(ref _notificationCount);
     }
 
     private async Task ModifyTableContent()

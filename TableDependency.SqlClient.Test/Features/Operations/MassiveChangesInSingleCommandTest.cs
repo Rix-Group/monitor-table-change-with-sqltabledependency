@@ -94,7 +94,7 @@ public class MassiveChangesInSingleCommandTest(DatabaseFixture databaseFixture) 
             var t2 = ModifyTableContent2();
 
             await Task.WhenAll(t1, t2);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Values.All(l => l.Count >= 20)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -138,7 +138,7 @@ public class MassiveChangesInSingleCommandTest(DatabaseFixture databaseFixture) 
             var t2 = ModifyTableContent2();
 
             await Task.WhenAll(t1, t2);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Values.All(l => l.Count >= 20)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {

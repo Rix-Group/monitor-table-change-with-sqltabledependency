@@ -97,7 +97,7 @@ public class Issue146Test(DatabaseFixture databaseFixture) : SqlTableDependencyB
 
             // ACT
             await ModifyTableContent1();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Values.All(l => l.Count > 0)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
