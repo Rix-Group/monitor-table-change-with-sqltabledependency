@@ -86,7 +86,8 @@ public class JsonTypeTest(DatabaseFixture databaseFixture) : SqlTableDependencyB
 
             // ACT
             await ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Wait for delivery rather than a fixed 2s: under the parallel full suite the update and delete can take longer to arrive.
+            await PollUntilAsync(() => Task.FromResult(_checkValues.Values.All(v => !string.IsNullOrEmpty(v.Payload))), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
         {
