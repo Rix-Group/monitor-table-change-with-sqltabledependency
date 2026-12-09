@@ -166,6 +166,12 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     public bool ActivateDatabaseLogging { get; set; }
 
     /// <summary>
+    /// When false (the default), an update raises no notification unless one of the mapped columns changed, so a model holding only the key never hears about updates.
+    /// When true, every updated row is notified, which lets a key-only model react to any change and re-read the row. Applied when the trigger is created, so set it before <see cref="StartAsync"/>.
+    /// </summary>
+    public bool NotifyOnUnchangedUpdates { get; set; }
+
+    /// <summary>
     /// Specifies the owner of the service to the specified database user.
     /// When a new service is created it is owned by the principal specified in the AUTHORIZATION clause. Server, database, and schema names cannot be specified. The service_name must be a valid sysname.
     /// When the current user is dbo or sa, owner_name may be the name of any valid user or role.
@@ -1166,7 +1172,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         if (!string.IsNullOrWhiteSpace(updateDmlScript))
             insertedAndDeletedTableVariable += $"{Spacer(12)}{updateDmlScript}{Environment.NewLine}";
 
-        string insertIntoExceptStatement = _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
+        string insertIntoExceptStatement = NotifyOnUnchangedUpdates || _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
             ? $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable"
             : $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable EXCEPT SELECT [RowNumber],{sBuilderColumns} FROM @deletedTable";
 

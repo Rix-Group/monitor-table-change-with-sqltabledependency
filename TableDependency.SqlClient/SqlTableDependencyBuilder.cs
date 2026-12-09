@@ -54,6 +54,7 @@ public abstract class SqlTableDependencyBuilder<T>(string connectionString) : IT
     public CultureInfo? CultureInfo { get; protected set; }
     public Encoding? Encoding { get; protected set; }
     public bool? ActivateDatabaseLogging { get; protected set; }
+    public bool? NotifyOnUnchangedUpdates { get; protected set; }
     public string? ServiceAuthorization { get; protected set; }
     public string? QueueExecuteAs { get; protected set; }
     public bool? AutoRepair { get; protected set; }
@@ -67,6 +68,7 @@ public abstract class SqlTableDependencyBuilder<T>(string connectionString) : IT
         tableDependency.CultureInfo = CultureInfo ?? tableDependency.CultureInfo;
         tableDependency.Encoding = Encoding ?? tableDependency.Encoding;
         tableDependency.ActivateDatabaseLogging = ActivateDatabaseLogging ?? tableDependency.ActivateDatabaseLogging;
+        tableDependency.NotifyOnUnchangedUpdates = NotifyOnUnchangedUpdates ?? tableDependency.NotifyOnUnchangedUpdates;
         tableDependency.ServiceAuthorization = ServiceAuthorization ?? tableDependency.ServiceAuthorization;
         tableDependency.QueueExecuteAs = QueueExecuteAs ?? tableDependency.QueueExecuteAs;
         tableDependency.AutoRepair = AutoRepair ?? tableDependency.AutoRepair;
