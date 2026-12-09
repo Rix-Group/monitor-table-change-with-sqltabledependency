@@ -187,7 +187,7 @@ public class ChangeStreamTest
 
         // ASSERT
         Assert.IsType<InvalidOperationException>(error);
-        Assert.Null(_tableDependency.OnChangedAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _tableDependency.OnChangedAsync!(Change(9)));
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public class ChangeStreamTest
 
         // ASSERT
         Assert.IsType<InvalidOperationException>(error);
-        Assert.Null(_tableDependency.OnChangedAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _tableDependency.OnChangedAsync!(Change(9)));
     }
 
     [Fact]
@@ -416,7 +416,7 @@ public class ChangeStreamTest
 
         // ASSERT
         Assert.IsType<InvalidOperationException>(error);
-        Assert.Null(_tableDependency.OnChangedAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _tableDependency.OnChangedAsync!(Change(9)));
     }
 
     [Fact]
@@ -450,7 +450,7 @@ public class ChangeStreamTest
 
     [Theory]
     [InlineData(0, 1)]
-    [InlineData(1, -1)]
+    [InlineData(1, -2)]
     public void ReadChangeBatchesAsync_InvalidLimits_Throw(int maxCount, int maxWaitMs)
     {
         // ARRANGE / ACT

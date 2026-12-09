@@ -108,6 +108,80 @@ public sealed class ChangeStreamDatabaseTest(DatabaseFixture databaseFixture) : 
         Assert.True(batches.Count < 5, $"Expected the five changes grouped, got {batches.Count} batches.");
     }
 
+    [Fact]
+    public async Task PersistedStream_CancelledWhileIdle_LaterChangeIsKeptNotCommitted()
+    {
+        // ARRANGE
+        var ct = TestContext.Current.CancellationToken;
+        var persistentId = $"stream_{Guid.NewGuid():N}";
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        string naming;
+        var listener = await CreateAsync(persistentId, ct);
+        try
+        {
+            naming = listener.NamingPrefix;
+            var stopped = WaitForStatus(listener, TableDependencyStatus.StopDueToError);
+            var waiting = WaitForStatus(listener, TableDependencyStatus.WaitingForNotification);
+            var stream = listener.ReadChangesAsync(streamCts.Token);
+            await listener.StartAsync(timeout: 60, watchdogTimeout: 120, ct: ct);
+            var consume = Task.Run(async () => { await foreach (var _ in stream) { } }, ct);
+            await waiting.WaitAsync(TimeSpan.FromSeconds(20), ct);
+            await streamCts.CancelAsync();
+            await Record.ExceptionAsync(() => consume.WaitAsync(TimeSpan.FromSeconds(5), ct));
+
+            // ACT
+            await ExecuteAsync($"INSERT INTO [{TableName}] ([Name]) VALUES (N'unread');", ct);
+            await stopped.WaitAsync(TimeSpan.FromSeconds(20), ct);
+        }
+        finally
+        {
+            await listener.DisposeAsync();
+        }
+
+        var queued = await CountReceiverMessagesAsync(naming, ct);
+        await using (var cleanup = await CreateAsync(persistentId, ct))
+            await cleanup.DropDatabaseObjectsAsync();
+
+        // ASSERT
+        Assert.True(queued > 0, "The unread change was committed off the queue with no consumer.");
+    }
+
+    [Fact]
+    public async Task Stream_StartAsyncFails_EndsTheStream()
+    {
+        // ARRANGE
+        var ct = TestContext.Current.CancellationToken;
+        await using var listener = await SqlTableDependency<Model>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, ct: ct);
+        var stream = listener.ReadChangesAsync(ct);
+        var consume = Task.Run(async () => { await foreach (var _ in stream) { } }, ct);
+        await ExecuteAsync($"DROP TABLE [{TableName}];", ct);
+
+        // ACT
+        var startError = await Record.ExceptionAsync(() => listener.StartAsync(timeout: 60, watchdogTimeout: 120, ct: ct));
+        var ended = await Task.WhenAny(consume, Task.Delay(TimeSpan.FromSeconds(10), ct)) == consume;
+
+        // ASSERT
+        Assert.NotNull(startError);
+        Assert.True(ended, "The stream kept waiting after StartAsync failed.");
+    }
+
+    [Fact]
+    public async Task Stream_ListenerDisposedWithoutStarting_EndsTheStream()
+    {
+        // ARRANGE
+        var ct = TestContext.Current.CancellationToken;
+        var listener = await SqlTableDependency<Model>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, ct: ct);
+        var stream = listener.ReadChangesAsync(ct);
+        var consume = Task.Run(async () => { await foreach (var _ in stream) { } }, ct);
+
+        // ACT
+        await listener.DisposeAsync();
+        var ended = await Task.WhenAny(consume, Task.Delay(TimeSpan.FromSeconds(10), ct)) == consume;
+
+        // ASSERT
+        Assert.True(ended, "The stream kept waiting after the listener was disposed.");
+    }
+
     private Task<SqlTableDependency<Model>> CreateAsync(string persistentId, CancellationToken ct)
         => SqlTableDependency<Model>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, persistentId: persistentId, ct: ct);
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -21,7 +22,12 @@ internal sealed class ChangeBatchStream<T> : IAsyncEnumerable<IReadOnlyList<Reco
     public ChangeBatchStream(ITableDependency<T> tableDependency, int maxCount, TimeSpan maxWait, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxWait, TimeSpan.Zero);
+        if (maxWait != Timeout.InfiniteTimeSpan)
+        {
+            // CancelAfter rejects anything above uint.MaxValue - 1 ms, so fail here rather than on the first batch with a change already acknowledged.
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxWait, TimeSpan.Zero);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maxWait, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+        }
 
         _maxCount = maxCount;
         _maxWait = maxWait;
@@ -54,16 +60,16 @@ internal sealed class ChangeBatchStream<T> : IAsyncEnumerable<IReadOnlyList<Reco
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_ct, cancellationToken);
         var token = linked.Token;
+        List<RecordChangedEventArgs<T>> batch = new(_maxCount);
 
         try
         {
-            while (await _channel.Reader.WaitToReadAsync(token))
+            while (!token.IsCancellationRequested && await WaitToReadAsync(token))
             {
-                List<RecordChangedEventArgs<T>> batch = new(_maxCount);
-
-                // The window opens with the batch's first change, so an idle stream never yields an empty batch.
+                // The window opens when the batch starts collecting, so an idle stream never yields an empty batch.
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(token);
-                window.CancelAfter(_maxWait);
+                if (_maxWait != Timeout.InfiniteTimeSpan)
+                    window.CancelAfter(_maxWait);
 
                 while (batch.Count < _maxCount)
                 {
@@ -73,23 +79,46 @@ internal sealed class ChangeBatchStream<T> : IAsyncEnumerable<IReadOnlyList<Reco
                         continue;
                     }
 
-                    try
-                    {
-                        if (!await _channel.Reader.WaitToReadAsync(window.Token))
-                            break;
-                    }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                    {
+                    if (!await WaitToReadAsync(window.Token))
                         break;
-                    }
                 }
 
+                if (token.IsCancellationRequested)
+                    break;
+
                 yield return batch;
+                batch = new(_maxCount);
+            }
+
+            // Every buffered change was acknowledged (a persisted listener has committed it), so cancelling hands them over before ending instead of dropping them.
+            if (token.IsCancellationRequested)
+            {
+                Close();
+                while (_channel.Reader.TryRead(out var buffered))
+                    batch.Add(buffered);
+
+                foreach (var chunk in batch.Chunk(_maxCount))
+                    yield return chunk;
+
+                token.ThrowIfCancellationRequested();
             }
         }
         finally
         {
             Close();
+        }
+    }
+
+    // False when the channel completed or the token was cancelled; the caller tells those apart from the token.
+    private async ValueTask<bool> WaitToReadAsync(CancellationToken token)
+    {
+        try
+        {
+            return await _channel.Reader.WaitToReadAsync(token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return false;
         }
     }
 

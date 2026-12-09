@@ -387,17 +387,26 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         if (OnChanged is null && OnChangedAsync is null)
             throw new NoSubscriberException();
 
-        await NotifyListenersAboutStatus(TableDependencyStatus.Starting);
+        try
+        {
+            await NotifyListenersAboutStatus(TableDependencyStatus.Starting);
 
-        _processableMessages = [.. BuildProcessableMessagesList()];
-        _watchdogTimeout = watchdogTimeout;
-        await CreateDatabaseObjectsAsync(watchdogTimeout, repair: false, ct);
-        _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _shuttingDown = false;
-        _shutdownSignalRegistrations = RegisterShutdownSignals();
+            _processableMessages = [.. BuildProcessableMessagesList()];
+            _watchdogTimeout = watchdogTimeout;
+            await CreateDatabaseObjectsAsync(watchdogTimeout, repair: false, ct);
+            _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _shuttingDown = false;
+            _shutdownSignalRegistrations = RegisterShutdownSignals();
 
-        LogDebug("Starting wait for notifications.");
-        _task = WaitForNotificationsAsync(timeout, watchdogTimeout, _cancellationTokenSource.Token);
+            LogDebug("Starting wait for notifications.");
+            _task = WaitForNotificationsAsync(timeout, watchdogTimeout, _cancellationTokenSource.Token);
+        }
+        catch when (_task is null)
+        {
+            // The receive loop never ran, so nothing else will report the stop: a change stream waiting on this listener would otherwise wait forever.
+            await TryNotifyStoppedAsync(TableDependencyStatus.StopDueToError);
+            throw;
+        }
 
         LogInformation("Waiting for receiving {TableName}'s records change notifications.", ("TableName", TableName));
         if (waitForStop)
@@ -433,6 +442,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     {
         await StopAsync();
         _cancellationTokenSource?.Dispose();
+
+        // A listener disposed without ever reaching a stop (never started) still tells its subscribers it is done, so a change stream on it ends.
+        if (Status is not (TableDependencyStatus.StopDueToCancellation or TableDependencyStatus.StopDueToError or TableDependencyStatus.StopDueToProcessShutdown))
+            await TryNotifyStoppedAsync(TableDependencyStatus.StopDueToCancellation);
 
         OnException = null;
         OnExceptionAsync = null;
@@ -1755,6 +1768,19 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         OnException?.Invoke(eventArgs);
         if (OnExceptionAsync is not null)
             await OnExceptionAsync.Invoke(eventArgs);
+    }
+
+    // Best effort: a throwing status handler must not replace the exception being reported or fail a dispose.
+    private async Task TryNotifyStoppedAsync(TableDependencyStatus status)
+    {
+        try
+        {
+            await NotifyListenersAboutStatus(status);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Status handler failed while reporting {Status}.", ("Status", status));
+        }
     }
 
     private async Task NotifyListenersAboutStatus(TableDependencyStatus status)

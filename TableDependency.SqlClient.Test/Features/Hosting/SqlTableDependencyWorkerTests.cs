@@ -177,11 +177,9 @@ public class SqlTableDependencyWorkerTests
         _logger.DidNotReceive().Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
     }
 
-    // Mirrors WaitForNotificationsAsync on StopDueToError: it raises OnException and returns normally instead of throwing, so StartAsync looks like a clean stop.
+    // Listener raises OnException then returns normally; a null Exception must still count, using the event message.
     [Theory]
-    // The reported exception is what gets counted and surfaced.
     [InlineData("listener died", "message", "listener died")]
-    // ExceptionEventArgs.Exception is nullable, so a fault reported without one must still count, standing the event message in for it, instead of silently looking like a clean stop.
     [InlineData(null, "listener died with no exception", "listener died with no exception")]
     public async Task ExecuteAsync_GivesUpWhenListenerSwallowsItsOwnFault(string? exceptionMessage, string eventMessage, string expectedLastError)
     {
@@ -445,6 +443,29 @@ public class SqlTableDependencyWorkerTests
         _logger.Received().Log(LogLevel.Information, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("status changed")), null, Arg.Any<Func<object, Exception?, string>>());
         // Warning, not Error: a fault the listener does not recover from is rethrown onto the retry path and logged there with the attempt count, so logging it as an error here would duplicate it. A fault it does recover from is discarded, leaving this warning as the only record.
         _logger.Received().Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("errored with")), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_GracefulHostStopWithoutSignal_LogsNoWarning(bool listenerThrows)
+    {
+        // ARRANGE
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => listenerThrows
+                ? Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>())
+                : Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>()).ContinueWith(_ => { }, TaskScheduler.Default));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 0);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        _logger.DidNotReceive().Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception?>(), Arg.Any<Func<object, Exception?, string>>());
+        _logger.Received().Log(LogLevel.Information, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("stopped for shutdown")), Arg.Any<Exception?>(), Arg.Any<Func<object, Exception?, string>>());
     }
 
     [Fact]

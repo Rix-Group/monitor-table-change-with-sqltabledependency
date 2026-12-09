@@ -79,9 +79,9 @@ public abstract class SqlTableDependencyWorker<TEntity>(
             {
                 await _probe.ThrowIfOfflineAsync(ct);
 
-                _tableDependency = await _builder.BuildAsync(Logger, ct);
-                _tableDependency.OnChangedAsync = e => HandleChangeAsync(e, ct);
-                _tableDependency.OnStatusChangedAsync = async e =>
+                var tableDependency = _tableDependency = await _builder.BuildAsync(Logger, ct);
+                tableDependency.OnChangedAsync = e => HandleChangeAsync(e, ct);
+                tableDependency.OnStatusChangedAsync = async e =>
                 {
                     // WaitingForNotification, not Started: Started is raised before the connection is opened, so it says nothing about whether the listener came up. Timestamped rather than counted as a recovery outright, so the catch below can tell a listener that stayed up from one that dropped straight back out.
                     // A re-established connection also makes any earlier fault stale - the listener only faults terminally today, but an implementation that recovers must not have its old exception reported as the cause of a later stop.
@@ -96,17 +96,18 @@ public abstract class SqlTableDependencyWorker<TEntity>(
 
                     await OnStatusChangedAsync(e);
                 };
-                _tableDependency.OnExceptionAsync = async e =>
+                tableDependency.OnExceptionAsync = async e =>
                 {
                     // ExceptionEventArgs.Exception is nullable; falling back to the message keeps a null one from hiding the fault and making a dead listener look like a clean stop.
                     listenerFault = e.Exception ?? new InvalidOperationException(e.Message);
                     await OnExceptionAsync(e);
                 };
 
-                await _tableDependency.StartAsync(waitForStop: true, ct: ct);
+                await tableDependency.StartAsync(waitForStop: true, ct: ct);
 
                 // ShuttingDown is read here, before the finally disposes and clears the listener. Anything else is a failure and goes down the one retry path below - the listener raises OnException and returns normally when its own wait loop dies, so a clean return is not proof of a clean stop, and a return with no fault at all still means it is no longer listening.
-                if (_tableDependency?.ShuttingDown is not true)
+                // A token cancel (Windows service, IIS, IHost.StopAsync) is a clean stop too; only a signal latches ShuttingDown.
+                if (tableDependency.ShuttingDown is not true && !ct.IsCancellationRequested)
                     ExceptionDispatchInfo.Throw(listenerFault ?? new InvalidOperationException($"{WorkerName} listener stopped without reporting an error."));
 
                 // Restarting here would rebuild Service Broker objects while the host is going away, and the linked token has not necessarily been cancelled yet.
@@ -115,6 +116,12 @@ public abstract class SqlTableDependencyWorker<TEntity>(
             }
             catch (Exception ex)
             {
+                if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                {
+                    Logger.LogInformation("{Worker} listener stopped for shutdown; not restarting.", WorkerName);
+                    break;
+                }
+
                 if (ct.IsCancellationRequested || _tableDependency?.ShuttingDown is true)
                 {
                     // Same message as the clean-return path above, so shutdown reads the same in the logs whether or not the listener threw on its way out.
@@ -135,23 +142,28 @@ public abstract class SqlTableDependencyWorker<TEntity>(
 
                 Logger.LogError(ex, "Error in {Worker} (attempt {Attempt} of {Max}); retrying in {Delay}.", WorkerName, consecutiveFailures, MaxConsecutiveFailures, Delay);
                 _health.Fault($"Error in {WorkerName} (attempt {consecutiveFailures} of {MaxConsecutiveFailures}); retrying in {Delay}.");
+
+                // Released before the wait rather than after it, so a failed listener does not hold its connection and handlers through the delay.
+                await DisposeListenerAsync();
                 await Task.Delay(Delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             finally
             {
-                if (_tableDependency is not null)
-                    await _tableDependency.DisposeAsync();
-
-                _tableDependency = null;
+                await DisposeListenerAsync();
             }
         }
     }
 
+    // Exchanged so ExecuteAsync's finally and a host DisposeAsync racing it after a shutdown timeout never dispose the same listener twice.
+    private async ValueTask DisposeListenerAsync()
+    {
+        if (Interlocked.Exchange(ref _tableDependency, null) is { } tableDependency)
+            await tableDependency.DisposeAsync();
+    }
+
     public async ValueTask DisposeAsync()
     {
-        if (_tableDependency is not null)
-            await _tableDependency.DisposeAsync();
-
+        await DisposeListenerAsync();
         base.Dispose();
     }
 }
