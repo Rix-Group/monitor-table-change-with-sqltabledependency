@@ -303,7 +303,7 @@ internal class MyService(ILogger<MyService> logger, ITableDependencyBuilder<Cust
 ```
 
 #### Run a listener as a hosted service
-The `TableDependency.SqlClient.Hosting` namespace includes `SqlTableDependencyWorker<T>`, a `BackgroundService` that keeps a listener running: it checks the database is reachable through an `ISqlServerProbe`, builds and starts the listener from your `ITableDependencyBuilder<T>`, retries with a delay when it stops, and after `MaxConsecutiveFailures` failures gives up and reports through `ITableDependencyWorkerHealth`. A failure only resets the count once the listener has reached `WaitingForNotification` and stayed up longer than `Delay`, so a listener that connects and drops straight back out still escalates.
+The `TableDependency.SqlClient.Hosting` namespace includes `SqlTableDependencyWorker<T>`, a `BackgroundService` that keeps a listener running: it checks the database is reachable through an `ISqlServerProbe`, builds and starts the listener from your `ITableDependencyBuilder<T>`, retries with a delay when it stops, and after `MaxConsecutiveFailures` failures escalates: one critical log, and `ITableDependencyWorkerHealth` faulted for manual intervention. It then keeps retrying, doubling the wait from `Delay` up to `MaxDelay` (15 minutes by default) with up to 20% jitter, so a long database outage does not leave the worker stopped once the database is back; set `GiveUpAfterMaxConsecutiveFailures` to stop for good instead. A failure only resets the count once the listener has reached `WaitingForNotification` and stayed up longer than `Delay`, so a listener that connects and drops straight back out still escalates.
 
 ```C#
 internal sealed class CustomerWorker(

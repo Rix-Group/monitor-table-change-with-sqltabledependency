@@ -12,7 +12,7 @@ using TableDependency.SqlClient.Base.Interfaces;
 namespace TableDependency.SqlClient.Hosting;
 
 /// <summary>
-/// Background worker that keeps a <see cref="ITableDependency{T}"/> running: it verifies the database is reachable, builds and starts the listener, retries on failure with a delay, and after <see cref="MaxConsecutiveFailures"/> consecutive failures gives up and marks the injected <see cref="ITableDependencyWorkerHealth"/> faulted for manual intervention.
+/// Background worker that keeps a <see cref="ITableDependency{T}"/> running: it verifies the database is reachable, builds and starts the listener, and retries on failure. After <see cref="MaxConsecutiveFailures"/> consecutive failures it escalates - a critical log and the injected <see cref="ITableDependencyWorkerHealth"/> faulted for manual intervention - and keeps retrying with a backoff capped at <see cref="MaxDelay"/>, unless <see cref="GiveUpAfterMaxConsecutiveFailures"/> asks it to stop.
 /// The listener is meant to run until it is stopped, so every return that has not set <see cref="ITableDependency{T}.ShuttingDown"/> is a failure - including a clean one, which is how a listener that swallowed its own fault reports a dead wait loop. That gives the retry a single failure path, so nothing can restart without the <see cref="Delay"/> backoff.
 /// A failure only resets the streak if the listener had reached <see cref="TableDependencyStatus.WaitingForNotification"/> and then stayed up longer than <see cref="Delay"/>. Connecting is therefore necessary but not sufficient: a listener that connects and dies straight back down still escalates, rather than resetting the streak every attempt and rebuilding Service Broker objects forever.
 /// The injected <see cref="ITableDependencyWorkerHealth"/> is recovered on that same status rather than per attempt, so it reads "a listener is connected" - never getting one up leaves readiness failed for the whole retry cycle instead of flapping with the <see cref="Delay"/>.
@@ -40,6 +40,13 @@ public abstract class SqlTableDependencyWorker<TEntity>(
     /// <summary>Consecutive failures (one per <see cref="Delay"/>) before the worker gives up and stops touching the database - ~10 minutes at the defaults. A listener that connected and then stayed up longer than <see cref="Delay"/> resets the count; one that never connected, or that died back down inside that window, does not.</summary>
     public int MaxConsecutiveFailures { get; set; } = 10;
 
+    /// <summary>Upper bound on the wait between attempts once the worker has escalated; the wait doubles from <see cref="Delay"/> per failure past <see cref="MaxConsecutiveFailures"/>.</summary>
+    public TimeSpan MaxDelay { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>Stops the worker for good on escalation instead of retrying with backoff - the pre-11.1.1 behaviour.</summary>
+    public bool GiveUpAfterMaxConsecutiveFailures { get; set; }
+
+
     /// <summary>Human-readable worker name used in log and health messages.</summary>
     protected abstract string WorkerName { get; }
 
@@ -61,6 +68,18 @@ public abstract class SqlTableDependencyWorker<TEntity>(
     }
 
     private ITableDependency<TEntity>? _tableDependency;
+
+    /// <summary>Wait before the next attempt: <see cref="Delay"/> until escalation, then doubling per further failure up to <see cref="MaxDelay"/>, less up to 20% jitter so several workers do not retry in step.</summary>
+    internal TimeSpan RetryDelay(int consecutiveFailures)
+    {
+        var escalations = consecutiveFailures - MaxConsecutiveFailures;
+        if (escalations < 0)
+            return Delay;
+
+        var backoff = Delay * Math.Pow(2, Math.Min(escalations + 1, 30));
+        var capped = backoff > MaxDelay ? MaxDelay : backoff;
+        return capped * (1 - Random.Shared.NextDouble() * 0.2);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -133,19 +152,34 @@ public abstract class SqlTableDependencyWorker<TEntity>(
                 if (connectedAt is { } establishedAt && Stopwatch.GetElapsedTime(establishedAt) >= Delay)
                     consecutiveFailures = 0;
 
-                if (++consecutiveFailures >= MaxConsecutiveFailures)
+                var retryDelay = RetryDelay(++consecutiveFailures);
+
+                if (consecutiveFailures >= MaxConsecutiveFailures && GiveUpAfterMaxConsecutiveFailures)
                 {
                     Logger.LogCritical(ex, "{Worker} gave up after {Failures} consecutive failures; manual intervention required.", WorkerName, consecutiveFailures);
                     _health.Fault($"{WorkerName} stopped after {consecutiveFailures} consecutive failures; manual intervention required. Last error: {ex.Message}");
                     break;
                 }
 
-                Logger.LogError(ex, "Error in {Worker} (attempt {Attempt} of {Max}); retrying in {Delay}.", WorkerName, consecutiveFailures, MaxConsecutiveFailures, Delay);
-                _health.Fault($"Error in {WorkerName} (attempt {consecutiveFailures} of {MaxConsecutiveFailures}); retrying in {Delay}.");
+                if (consecutiveFailures >= MaxConsecutiveFailures)
+                {
+                    // Critical once, on crossing the threshold, so an alert fires once per outage rather than on every backed-off retry.
+                    if (consecutiveFailures == MaxConsecutiveFailures)
+                        Logger.LogCritical(ex, "{Worker} has failed {Failures} consecutive times; manual intervention required. Retrying in {Delay}.", WorkerName, consecutiveFailures, retryDelay);
+                    else
+                        Logger.LogError(ex, "Error in {Worker} ({Failures} consecutive failures); retrying in {Delay}.", WorkerName, consecutiveFailures, retryDelay);
+
+                    _health.Fault($"{WorkerName} has failed {consecutiveFailures} consecutive times; manual intervention required. Retrying in {retryDelay}. Last error: {ex.Message}");
+                }
+                else
+                {
+                    Logger.LogError(ex, "Error in {Worker} (attempt {Attempt} of {Max}); retrying in {Delay}.", WorkerName, consecutiveFailures, MaxConsecutiveFailures, retryDelay);
+                    _health.Fault($"Error in {WorkerName} (attempt {consecutiveFailures} of {MaxConsecutiveFailures}); retrying in {retryDelay}.");
+                }
 
                 // Released before the wait rather than after it, so a failed listener does not hold its connection and handlers through the delay.
                 await DisposeListenerAsync();
-                await Task.Delay(Delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Task.Delay(retryDelay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             finally
             {

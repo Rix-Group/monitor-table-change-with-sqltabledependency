@@ -34,9 +34,11 @@ public class SqlTableDependencyWorkerTests
         _tableDependency.DisposeAsync()
             .Returns(_ => ValueTask.CompletedTask);
 
+        // The streak tests below pin the opt-in give-up; the default keep-retrying escalation has its own tests.
         _underTest = new(_logger, _lifetime, _serviceProvider, _probe, _builder, _health)
         {
-            Delay = TimeSpan.FromSeconds(0.5)
+            Delay = TimeSpan.FromSeconds(0.5),
+            GiveUpAfterMaxConsecutiveFailures = true
         };
     }
 
@@ -382,6 +384,86 @@ public class SqlTableDependencyWorkerTests
         await _builder.DidNotReceive().BuildAsync(Arg.Any<ILogger?>(), Arg.Any<CancellationToken>());
         Assert.False(_health.IsHealthy);
         Assert.Contains("offline", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_KeepsRetryingPastMaxConsecutiveFailures_AndEscalatesOnce()
+    {
+        // ARRANGE
+        _underTest.GiveUpAfterMaxConsecutiveFailures = false;
+        _underTest.Delay = TimeSpan.FromSeconds(0.02);
+        _underTest.MaxDelay = TimeSpan.FromSeconds(0.04);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("start failed")));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 6);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - kept going past the threshold, alarmed once, and health still asks for intervention.
+        Assert.True(StartCount() > 6, $"Expected more than 6 starts, got {StartCount()}.");
+        _logger.Received(1).Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+        Assert.False(_health.IsHealthy);
+        Assert.Contains("manual intervention required", _health.Reason);
+        Assert.Contains("start failed", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RecoversHealthWhenAListenerConnectsAfterEscalation()
+    {
+        // ARRANGE - escalate on the first failure, then connect.
+        _underTest.GiveUpAfterMaxConsecutiveFailures = false;
+        _underTest.Delay = TimeSpan.FromSeconds(0.02);
+        _underTest.MaxConsecutiveFailures = 1;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("start failed")),
+                async callInfo =>
+                {
+                    await onStatusChanged!(new(TableDependencyStatus.WaitingForNotification, "server", "database", "sender", CultureInfo.CurrentCulture));
+                    await Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>());
+                });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => _health.IsHealthy && StartCount() > 1);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Equal(2, StartCount());
+        Assert.True(_health.IsHealthy);
+    }
+
+    [Fact]
+    public void RetryDelay_IsDelayUntilEscalation_ThenDoublesUpToMaxDelayWithJitter()
+    {
+        // ARRANGE
+        _underTest.Delay = TimeSpan.FromSeconds(10);
+        _underTest.MaxDelay = TimeSpan.FromSeconds(60);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        // ACT / ASSERT - jitter only ever shortens, by at most 20%.
+        Assert.Equal(TimeSpan.FromSeconds(10), _underTest.RetryDelay(1));
+        Assert.Equal(TimeSpan.FromSeconds(10), _underTest.RetryDelay(2));
+        AssertWithinJitter(TimeSpan.FromSeconds(20), _underTest.RetryDelay(3));
+        AssertWithinJitter(TimeSpan.FromSeconds(40), _underTest.RetryDelay(4));
+        AssertWithinJitter(TimeSpan.FromSeconds(60), _underTest.RetryDelay(5));
+        AssertWithinJitter(TimeSpan.FromSeconds(60), _underTest.RetryDelay(int.MaxValue));
+
+        static void AssertWithinJitter(TimeSpan expected, TimeSpan actual)
+            => Assert.InRange(actual, expected * 0.8, expected);
     }
 
     [Fact]
