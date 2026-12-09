@@ -467,6 +467,97 @@ public class SqlTableDependencyWorkerTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_PoisonChange_IsRethrownUntilMaxChangeAttempts_ThenSkipped()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 3;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var change = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+
+        // ACT
+        var first = await Record.ExceptionAsync(() => onChanged(change));
+        var second = await Record.ExceptionAsync(() => onChanged(change));
+        var third = await Record.ExceptionAsync(() => onChanged(change));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - redelivered (rethrown) twice, then committed (no throw) with a critical record of the skip.
+        Assert.Same(_underTest.HandlerFault, first);
+        Assert.Same(_underTest.HandlerFault, second);
+        Assert.Null(third);
+        Assert.Equal(3, _underTest.Handled.Count);
+        _logger.Received(1).Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains(change.ChangeId.ToString()!)), _underTest.HandlerFault, Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PoisonCount_ResetsWhenTheChangeSucceedsOrAnotherChangeFails()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 2;
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var a = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+        var b = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+        _underTest.HandlerFault = new FormatException("transient");
+
+        // ACT
+        var aFails = await Record.ExceptionAsync(() => onChanged(a));
+        _underTest.HandlerFault = null;
+        await onChanged(a);
+        _underTest.HandlerFault = new FormatException("transient");
+        var aFailsAgain = await Record.ExceptionAsync(() => onChanged(a));
+        var bFails = await Record.ExceptionAsync(() => onChanged(b));
+        var aFailsAfterB = await Record.ExceptionAsync(() => onChanged(a));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - none of these reached two consecutive failures of the same change.
+        Assert.NotNull(aFails);
+        Assert.NotNull(aFailsAgain);
+        Assert.NotNull(bFails);
+        Assert.NotNull(aFailsAfterB);
+        _logger.DidNotReceive().Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    // No id (a change queued by a pre-11.0.4 trigger) cannot be counted, and 0 opts out: both keep plain at-least-once.
+    [Theory]
+    [InlineData(true, 5)]
+    [InlineData(false, 0)]
+    public async Task ExecuteAsync_PoisonChange_AlwaysRethrows_WithoutAChangeIdOrWhenDisabled(bool withoutChangeId, int maxChangeAttempts)
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = maxChangeAttempts;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var change = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = withoutChangeId ? null : Guid.NewGuid() };
+
+        // ACT
+        List<Exception?> errors = [];
+        for (var i = 0; i < 10; i++)
+            errors.Add(await Record.ExceptionAsync(() => onChanged(change)));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.All(errors, error => Assert.Same(_underTest.HandlerFault, error));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PoisonHookThatThrows_KeepsTheChangeForRedelivery()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 1;
+        _underTest.HandlerFault = new FormatException("bad row");
+        _underTest.PoisonFault = new InvalidOperationException("could not park it");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var change = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+
+        // ACT
+        var error = await Record.ExceptionAsync(() => onChanged(change));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Same(_underTest.PoisonFault, error);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_RoutesChangesToHandleChangeAsync()
     {
         // ARRANGE
@@ -566,6 +657,20 @@ public class SqlTableDependencyWorkerTests
         // ASSERT
         await _tableDependency.Received()
             .DisposeAsync();
+    }
+
+    private async Task<Func<RecordChangedEventArgs<TestEntity>, Task>> StartAndCaptureOnChangedAsync()
+    {
+        Func<RecordChangedEventArgs<TestEntity>, Task>? onChanged = null;
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        _tableDependency.When(td => td.OnChangedAsync = Arg.Any<Func<RecordChangedEventArgs<TestEntity>, Task>>())
+            .Do(callInfo => onChanged = callInfo.Arg<Func<RecordChangedEventArgs<TestEntity>, Task>>());
+
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => onChanged is not null);
+
+        return onChanged ?? throw new InvalidOperationException("OnChangedAsync was not assigned.");
     }
 
     private int StartCount()

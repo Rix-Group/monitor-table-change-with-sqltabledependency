@@ -13,6 +13,7 @@ namespace TableDependency.SqlClient.Hosting;
 
 /// <summary>
 /// Background worker that keeps a <see cref="ITableDependency{T}"/> running: it verifies the database is reachable, builds and starts the listener, and retries on failure. After <see cref="MaxConsecutiveFailures"/> consecutive failures it escalates - a critical log and the injected <see cref="ITableDependencyWorkerHealth"/> faulted for manual intervention - and keeps retrying with a backoff capped at <see cref="MaxDelay"/>, unless <see cref="GiveUpAfterMaxConsecutiveFailures"/> asks it to stop.
+/// A change whose handler fails <see cref="MaxChangeAttempts"/> times is passed to <see cref="OnPoisonChangeAsync"/> and committed, so one bad row cannot stop every later change.
 /// The listener is meant to run until it is stopped, so every return that has not set <see cref="ITableDependency{T}.ShuttingDown"/> is a failure - including a clean one, which is how a listener that swallowed its own fault reports a dead wait loop. That gives the retry a single failure path, so nothing can restart without the <see cref="Delay"/> backoff.
 /// A failure only resets the streak if the listener had reached <see cref="TableDependencyStatus.WaitingForNotification"/> and then stayed up longer than <see cref="Delay"/>. Connecting is therefore necessary but not sufficient: a listener that connects and dies straight back down still escalates, rather than resetting the streak every attempt and rebuilding Service Broker objects forever.
 /// The injected <see cref="ITableDependencyWorkerHealth"/> is recovered on that same status rather than per attempt, so it reads "a listener is connected" - never getting one up leaves readiness failed for the whole retry cycle instead of flapping with the <see cref="Delay"/>.
@@ -46,6 +47,8 @@ public abstract class SqlTableDependencyWorker<TEntity>(
     /// <summary>Stops the worker for good on escalation instead of retrying with backoff - the pre-11.1.1 behaviour.</summary>
     public bool GiveUpAfterMaxConsecutiveFailures { get; set; }
 
+    /// <summary>Handler failures for one change (by <see cref="RecordChangedEventArgs{T}.ChangeId"/>) before it goes to <see cref="OnPoisonChangeAsync"/> and is committed; 0 or less always rethrows. Keep it below <see cref="MaxConsecutiveFailures"/> so a poison change is skipped before it escalates the worker.</summary>
+    public int MaxChangeAttempts { get; set; } = 5;
 
     /// <summary>Human-readable worker name used in log and health messages.</summary>
     protected abstract string WorkerName { get; }
@@ -67,7 +70,45 @@ public abstract class SqlTableDependencyWorker<TEntity>(
         return Task.CompletedTask;
     }
 
+    /// <summary>Called once a change has failed <see cref="MaxChangeAttempts"/> times; on return the change is committed and lost to the handler. The default logs it as critical. Throwing from here rethrows to the listener, so the change is delivered again.</summary>
+    protected virtual Task OnPoisonChangeAsync(RecordChangedEventArgs<TEntity> e, Exception exception, int attempts, CancellationToken ct)
+    {
+        Logger.LogCritical(exception, "{Worker} skipped change {ChangeId} ({ChangeType}) after {Attempts} failed attempts; it will not be delivered again.", WorkerName, e.ChangeId, e.ChangeType, attempts);
+        return Task.CompletedTask;
+    }
+
     private ITableDependency<TEntity>? _tableDependency;
+
+    // A rolled-back change comes back first on the next start, so only the change currently failing needs counting; another change failing replaces it.
+    private Guid? _failingChangeId;
+    private int _failingChangeAttempts;
+
+    private async Task DispatchChangeAsync(RecordChangedEventArgs<TEntity> e, CancellationToken ct)
+    {
+        try
+        {
+            await HandleChangeAsync(e, ct);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested) && MaxChangeAttempts > 0 && e.ChangeId is { } changeId)
+        {
+            if (_failingChangeId != changeId)
+            {
+                _failingChangeId = changeId;
+                _failingChangeAttempts = 0;
+            }
+
+            if (++_failingChangeAttempts < MaxChangeAttempts)
+                throw;
+
+            var attempts = _failingChangeAttempts;
+            _failingChangeId = null;
+            await OnPoisonChangeAsync(e, ex, attempts, ct);
+            return;
+        }
+
+        if (_failingChangeId == e.ChangeId)
+            _failingChangeId = null;
+    }
 
     /// <summary>Wait before the next attempt: <see cref="Delay"/> until escalation, then doubling per further failure up to <see cref="MaxDelay"/>, less up to 20% jitter so several workers do not retry in step.</summary>
     internal TimeSpan RetryDelay(int consecutiveFailures)
@@ -99,7 +140,7 @@ public abstract class SqlTableDependencyWorker<TEntity>(
                 await _probe.ThrowIfOfflineAsync(ct);
 
                 var tableDependency = _tableDependency = await _builder.BuildAsync(Logger, ct);
-                tableDependency.OnChangedAsync = e => HandleChangeAsync(e, ct);
+                tableDependency.OnChangedAsync = e => DispatchChangeAsync(e, ct);
                 tableDependency.OnStatusChangedAsync = async e =>
                 {
                     // WaitingForNotification, not Started: Started is raised before the connection is opened, so it says nothing about whether the listener came up. Timestamped rather than counted as a recovery outright, so the catch below can tell a listener that stayed up from one that dropped straight back out.
