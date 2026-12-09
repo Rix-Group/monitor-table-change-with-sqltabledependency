@@ -190,7 +190,7 @@ dep.NotifyOnUnmappedChanges = true;
 ```C#
 await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependencyAsync(
     connectionString,
-    includeOldValues: true);
+    includeOldEntity: true);
 
 dep.OnChanged += OnChanged;
 
@@ -202,12 +202,15 @@ public void OnChanged(RecordChangedEventArgs<Customer> e)
     Console.WriteLine("Name: " + changedEntity.Name);
     Console.WriteLine("Surname: " + changedEntity.Surname);
 
-    var oldEntity = e.EntityOldValues;
-    Console.WriteLine("Old ID: " + oldEntity.Id);
-    Console.WriteLine("Old Name: " + oldEntity.Name);
-    Console.WriteLine("Old Surname: " + oldEntity.Surname);
+    if (e.OldEntity is { } oldEntity)
+    {
+        Console.WriteLine("Old ID: " + oldEntity.Id);
+        Console.WriteLine("Old Name: " + oldEntity.Name);
+        Console.WriteLine("Old Surname: " + oldEntity.Surname);
+    }
 }
 ```
+`OldEntity` is set only for updates, and is null when the old row can't be identified: a statement that updates several rows and assigns a key column (e.g. `SET Id = Id + 1`). SQL Server gives no way to tell which old row became which new one then, so no old values are reported rather than another row's. A single-row update that changes the key keeps its old values. A statement that assigns the key to itself (`SET Id = Id`) counts as assigning it.
 
 #### Apply filter with LINQ expression
 ```C#

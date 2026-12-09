@@ -361,6 +361,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                 throw new TableWithNoKeyException(TableName);
         }
 
+        // Old values can only be paired while the key is unchanged, so the trigger needs the key to tell.
+        if (_includeOldEntity && _keyColumns.Count is 0)
+            _keyColumns = await GetKeyColumnsListAsync(ct);
+
         _notifyOn = notifyOn;
         _filter = filter;
     }
@@ -1191,6 +1195,8 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
 
         if (_includeOldEntity)
         {
+            insertIntoExceptStatement += $"{Environment.NewLine}{Spacer(12)}{PrepareDropUnpairableOldRowsStatement()}";
+
             comma = new Separator(2, ",");
             sBuilderColumns = new StringBuilder();
             foreach (var columnName in _userInterestedColumns.Select(c => c.Name))
@@ -1208,6 +1214,17 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         return !string.IsNullOrEmpty(columnsForUpdateOf)
             ? string.Format(SqlScripts.InsertInTableVariableConsideringUpdateOf, columnsForUpdateOf, ChangeType.Update, insertIntoExceptTableStatement)
             : string.Format(SqlScripts.InsertInTableVariable, ChangeType.Update, insertIntoExceptTableStatement);
+    }
+
+    // INSERTED and DELETED come back in the same order unless the update assigns a key column: a multi-row key change (e.g. SET Id = 201 - Id) returns them in different orders, and pairing by row number then gave each row another row's old values.
+    // No pairing is possible then (the key is the only link between old and new row), so such an update reports no old values; a single-row one has only one pairing and keeps them.
+    private string PrepareDropUnpairableOldRowsStatement()
+    {
+        if (_keyColumns.Count is 0)
+            return string.Empty;
+
+        var keyAssigned = string.Join(" OR ", _keyColumns.Select(k => $"UPDATE([{k}])"));
+        return $"IF ({keyAssigned}) AND (SELECT COUNT(*) FROM @deletedTable) > 1 UPDATE @exceptTable SET [RowNumber] = NULL";
     }
 
     private async Task<Guid> BeginConversationAsync(SqlCommand sqlCommand, CancellationToken ct)

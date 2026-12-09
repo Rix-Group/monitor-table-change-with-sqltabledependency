@@ -100,8 +100,9 @@ public class RecordChangedEventArgs<T> : BaseEventArgs where T : class, new()
         ChangeId = messagesBag.ChangeId;
         Entity = MaterializeEntity([.. messagesBag.Messages.Where(m => !m.IsOldValue)], mapper);
 
-        if (includeOldEntity && ChangeType is ChangeType.Update)
-            OldEntity = MaterializeEntity([.. messagesBag.Messages.Where(m => m.IsOldValue)], mapper);
+        // A row whose old values could not be paired (a multi-row update that changed the key) sends them all empty: report no OldEntity rather than one of defaults.
+        if (includeOldEntity && ChangeType is ChangeType.Update && messagesBag.Messages.Where(m => m.IsOldValue).ToList() is { Count: > 0 } oldMessages && oldMessages.Any(m => m.Body is { Length: > 0 }))
+            OldEntity = MaterializeEntity(oldMessages, mapper);
     }
 
     #endregion
