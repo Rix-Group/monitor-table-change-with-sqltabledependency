@@ -152,6 +152,22 @@ private async Task OnStatusChangedAsync(StatusChangedEventArgs e)
     => _ = e.Status
 ```
 
+#### Read changes as a stream
+`ReadChangesAsync` (namespace `TableDependency.SqlClient.Streaming`) turns the listener into an `IAsyncEnumerable`. Call it before `StartAsync`. The listener waits for the loop body: a change counts as handled only when the loop asks for the next one, so a persisted listener still commits only what you processed. Leaving the loop early fails the change in hand; the listener stops with `StopDueToError`, and a persisted listener redelivers that change on its next start. The stream ends when the listener stops. Don't `await StopAsync()` inside the loop body: the stop waits for the change you are holding.
+```C#
+var changes = dep.ReadChangesAsync(ct);
+await dep.StartAsync(ct: ct);
+
+await foreach (var change in changes)
+    await HandleAsync(change.Entity, ct);
+```
+
+`ReadChangeBatchesAsync(maxCount, maxWait)` hands out lists of up to `maxCount` changes. Each list is sent once it is full, or `maxWait` after its first change arrived. To fill a batch it has to accept changes before you process them, so a persisted listener commits buffered changes early: a change still in the buffer when the process dies is lost. When the buffer holds `maxCount` changes, the listener waits.
+```C#
+await foreach (var batch in dep.ReadChangeBatchesAsync(50, TimeSpan.FromSeconds(1), ct))
+    await RefreshCacheAsync(batch.Select(c => c.Entity.Id), ct);
+```
+
 #### Logging with ILogger
 ```C#
 await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependencyAsync(
