@@ -169,7 +169,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     /// When false (the default), an update raises no notification unless one of the mapped columns changed, so a model holding only the key never hears about updates.
     /// When true, every updated row is notified, which lets a key-only model react to any change and re-read the row. Applied when the trigger is created, so set it before <see cref="StartAsync"/>.
     /// </summary>
-    public bool NotifyOnUnchangedUpdates { get; set; }
+    public bool NotifyOnUnmappedChanges { get; set; }
 
     /// <summary>
     /// Specifies the owner of the service to the specified database user.
@@ -1172,7 +1172,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         if (!string.IsNullOrWhiteSpace(updateDmlScript))
             insertedAndDeletedTableVariable += $"{Spacer(12)}{updateDmlScript}{Environment.NewLine}";
 
-        string insertIntoExceptStatement = NotifyOnUnchangedUpdates || _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
+        string insertIntoExceptStatement = NotifyOnUnmappedChanges || _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
             ? $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable"
             : $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable EXCEPT SELECT [RowNumber],{sBuilderColumns} FROM @deletedTable";
 

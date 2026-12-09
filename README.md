@@ -176,14 +176,14 @@ await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependenc
 ```
 
 #### Notify every update, even when no mapped column changed
-By default an update is notified only when a mapped column changed. So a model that maps only the key never hears about updates, because the key doesn't change. Set `NotifyOnUnchangedUpdates = true` (on the listener before `StartAsync`, or on a builder) to be notified of every updated row. Then you can re-read the row yourself:
+By default an update is notified only when a mapped column changed. So a model that maps only the key never hears about updates, because the key doesn't change. Set `NotifyOnUnmappedChanges = true` (on the listener before `StartAsync`, or on a builder) to be notified of every updated row. Then you can re-read the row yourself:
 ```C#
 public class CustomerKey { public int Id { get; set; } }
 
 await using var dep = await SqlTableDependency<CustomerKey>.CreateSqlTableDependencyAsync(
     connectionString,
     tableName: "Customers");
-dep.NotifyOnUnchangedUpdates = true;
+dep.NotifyOnUnmappedChanges = true;
 ```
 
 #### Include old values

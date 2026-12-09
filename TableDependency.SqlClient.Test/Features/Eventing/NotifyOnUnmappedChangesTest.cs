@@ -5,9 +5,9 @@ using TableDependency.SqlClient.Base.Interfaces;
 
 namespace TableDependency.SqlClient.Test.Features.Eventing;
 
-public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
+public class NotifyOnUnmappedChangesTest(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest(databaseFixture)
 {
-    private const string TableName = nameof(NotifyOnUnchangedUpdatesTest);
+    private const string TableName = nameof(NotifyOnUnmappedChangesTest);
 
     public sealed class KeyModel
     {
@@ -24,8 +24,8 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
     {
         public KeyModelBuilder(string connectionString) : base(connectionString)
         {
-            TableName = NotifyOnUnchangedUpdatesTest.TableName;
-            NotifyOnUnchangedUpdates = true;
+            TableName = NotifyOnUnmappedChangesTest.TableName;
+            NotifyOnUnmappedChanges = true;
         }
     }
 
@@ -38,11 +38,11 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
-    public async Task KeyOnlyModel_UpdateOfUnmappedColumn_NotifiedOnlyWhenEnabled(bool notifyOnUnchangedUpdates, int expectedUpdates)
+    public async Task KeyOnlyModel_UpdateOfUnmappedColumn_NotifiedOnlyWhenEnabled(bool notifyOnUnmappedChanges, int expectedUpdates)
     {
         // ARRANGE
         await using var listener = await SqlTableDependency<KeyModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, ct: TestContext.Current.CancellationToken);
-        listener.NotifyOnUnchangedUpdates = notifyOnUnchangedUpdates;
+        listener.NotifyOnUnmappedChanges = notifyOnUnmappedChanges;
 
         // ACT
         var changes = await CaptureAsync(listener, $"INSERT INTO [{TableName}] ([Name]) VALUES ('a'); UPDATE [{TableName}] SET [Name] = 'b'; DELETE FROM [{TableName}];", 1);
@@ -57,7 +57,7 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
     {
         // ARRANGE
         await using var listener = await SqlTableDependency<CodeModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, includeOldEntity: true, ct: TestContext.Current.CancellationToken);
-        listener.NotifyOnUnchangedUpdates = true;
+        listener.NotifyOnUnmappedChanges = true;
 
         // ACT
         var changes = await CaptureAsync(listener, $"INSERT INTO [{TableName}] ([Name], [Code]) VALUES ('a', 'X'); UPDATE [{TableName}] SET [Name] = 'b'; DELETE FROM [{TableName}];", 1);
@@ -77,7 +77,7 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
         var updateOf = new UpdateOfModel<CodeModel>();
         updateOf.Add(m => m.Code);
         await using var listener = await SqlTableDependency<CodeModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, updateOf: updateOf, ct: TestContext.Current.CancellationToken);
-        listener.NotifyOnUnchangedUpdates = true;
+        listener.NotifyOnUnmappedChanges = true;
 
         // ACT
         var changes = await CaptureAsync(listener, $"INSERT INTO [{TableName}] ([Name], [Code]) VALUES ('a', 'X'); UPDATE [{TableName}] SET [Name] = 'b'; UPDATE [{TableName}] SET [Code] = [Code]; DELETE FROM [{TableName}];", 1);
@@ -91,7 +91,7 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
     {
         // ARRANGE
         await using var listener = await SqlTableDependency<KeyModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, ct: TestContext.Current.CancellationToken);
-        listener.NotifyOnUnchangedUpdates = true;
+        listener.NotifyOnUnmappedChanges = true;
 
         // ACT
         var changes = await CaptureAsync(listener, $"INSERT INTO [{TableName}] ([Name]) VALUES ('a'), ('b'), ('c'); UPDATE [{TableName}] SET [Name] = 'z'; DELETE FROM [{TableName}];", 3);
@@ -116,7 +116,7 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
         var second = await SqlTableDependency<KeyModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, persistentId: persistentId, ct: ct);
         try
         {
-            second.NotifyOnUnchangedUpdates = true;
+            second.NotifyOnUnmappedChanges = true;
             after = await CaptureAsync(second, $"INSERT INTO [{TableName}] ([Name]) VALUES ('a'); UPDATE [{TableName}] SET [Name] = 'b'; DELETE FROM [{TableName}];", 1);
         }
         finally
@@ -140,7 +140,7 @@ public class NotifyOnUnchangedUpdatesTest(DatabaseFixture databaseFixture) : Sql
         await using var listener = await builder.BuildAsync(ct: TestContext.Current.CancellationToken);
 
         // ASSERT
-        Assert.True(((SqlTableDependency<KeyModel>)listener).NotifyOnUnchangedUpdates);
+        Assert.True(((SqlTableDependency<KeyModel>)listener).NotifyOnUnmappedChanges);
     }
 
     // Starts the listener, runs the SQL and returns every change once all expected deletes (sent last) have arrived.
