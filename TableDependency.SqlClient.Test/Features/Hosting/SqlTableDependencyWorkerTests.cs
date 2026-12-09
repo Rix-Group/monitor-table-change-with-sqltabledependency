@@ -490,13 +490,12 @@ public class SqlTableDependencyWorkerTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_PoisonCount_ResetsWhenTheChangeSucceedsOrAnotherChangeFails()
+    public async Task ExecuteAsync_PoisonCount_ResetsWhenTheChangeSucceeds()
     {
         // ARRANGE
         _underTest.MaxChangeAttempts = 2;
         var onChanged = await StartAndCaptureOnChangedAsync();
-        var a = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
-        var b = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+        var a = NewChange();
         _underTest.HandlerFault = new FormatException("transient");
 
         // ACT
@@ -504,17 +503,110 @@ public class SqlTableDependencyWorkerTests
         _underTest.HandlerFault = null;
         await onChanged(a);
         _underTest.HandlerFault = new FormatException("transient");
-        var aFailsAgain = await Record.ExceptionAsync(() => onChanged(a));
-        var bFails = await Record.ExceptionAsync(() => onChanged(b));
-        var aFailsAfterB = await Record.ExceptionAsync(() => onChanged(a));
+        var aFailsAfterSuccess = await Record.ExceptionAsync(() => onChanged(a));
         await _underTest.StopAsync(TestContext.Current.CancellationToken);
 
-        // ASSERT - none of these reached two consecutive failures of the same change.
+        // ASSERT - the success cleared the count, so the next failure is a first failure again.
         Assert.NotNull(aFails);
-        Assert.NotNull(aFailsAgain);
-        Assert.NotNull(bFails);
-        Assert.NotNull(aFailsAfterB);
-        _logger.DidNotReceive().Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+        Assert.NotNull(aFailsAfterSuccess);
+        AssertNoChangeSkipped();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PoisonCount_SurvivesAnotherChangeFailing()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 2;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var a = NewChange();
+        var b = NewChange();
+
+        // ACT
+        var aFirst = await Record.ExceptionAsync(() => onChanged(a));
+        var bFirst = await Record.ExceptionAsync(() => onChanged(b));
+        var aSecond = await Record.ExceptionAsync(() => onChanged(a));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - b failing in between did not reset a, so a's second failure skips it.
+        Assert.NotNull(aFirst);
+        Assert.NotNull(bFirst);
+        Assert.Null(aSecond);
+        AssertChangeSkipped(a, times: 1);
+    }
+
+    // The review case: a rollback redelivers the whole receive, so a change skipped earlier in it comes back alongside the next poison change.
+    [Fact]
+    public async Task ExecuteAsync_TwoPoisonChangesInOneReceive_AreBothSkippedAndTheReceiveCommits()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 2;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var a = NewChange();
+        var b = NewChange();
+
+        // ACT - replay the receive until it dispatches without a throw, as a persisted listener would.
+        var receives = 0;
+        var committed = false;
+        while (!committed && receives < 10)
+        {
+            receives++;
+            committed = await ReceiveAsync(onChanged, a, b);
+        }
+
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - committed on the third receive; each change reached the hook exactly once and a was not handled again once skipped.
+        Assert.True(committed, $"The receive never committed after {receives} attempts.");
+        Assert.Equal(3, receives);
+        AssertChangeSkipped(a, times: 1);
+        AssertChangeSkipped(b, times: 1);
+        Assert.Equal(2, _underTest.Handled.Count(h => h.ChangeId == a.ChangeId));
+        Assert.Equal(2, _underTest.Handled.Count(h => h.ChangeId == b.ChangeId));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SkippedChangeRedelivered_IsAcknowledgedWithoutTheHandler()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 1;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var a = NewChange();
+
+        // ACT
+        await onChanged(a);
+        _underTest.Handled.Clear();
+        var redelivered = await Record.ExceptionAsync(() => onChanged(a));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Null(redelivered);
+        Assert.Empty(_underTest.Handled);
+        AssertChangeSkipped(a, times: 1);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PoisonTracking_ForgetsTheOldestChangesBeyondItsLimit()
+    {
+        // ARRANGE
+        _underTest.MaxChangeAttempts = 1;
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var first = NewChange();
+        await onChanged(first);
+
+        // ACT - enough other failing changes to push the first out of tracking.
+        for (var i = 0; i < SqlTableDependencyWorker<TestEntity>.TrackedChangeLimit; i++)
+            await onChanged(NewChange());
+
+        _underTest.Handled.Clear();
+        await onChanged(first);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - forgotten, so the handler ran again rather than the change being acknowledged from memory.
+        Assert.Same(first, Assert.Single(_underTest.Handled));
     }
 
     // No id (a change queued by a pre-11.0.4 trigger) cannot be counted, and 0 opts out: both keep plain at-least-once.
@@ -672,6 +764,27 @@ public class SqlTableDependencyWorkerTests
 
         return onChanged ?? throw new InvalidOperationException("OnChangedAsync was not assigned.");
     }
+
+    private static RecordChangedEventArgs<TestEntity> NewChange()
+        => new(ChangeType.Insert, new TestEntity()) { ChangeId = Guid.NewGuid() };
+
+    /// <summary>Dispatches one receive's changes in order, stopping at the first throw as the listener does; true when the receive would commit.</summary>
+    private static async Task<bool> ReceiveAsync(Func<RecordChangedEventArgs<TestEntity>, Task> onChanged, params RecordChangedEventArgs<TestEntity>[] changes)
+    {
+        foreach (var change in changes)
+        {
+            if (await Record.ExceptionAsync(() => onChanged(change)) is not null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private void AssertChangeSkipped(RecordChangedEventArgs<TestEntity> change, int times)
+        => _logger.Received(times).Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains(change.ChangeId.ToString()!)), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+
+    private void AssertNoChangeSkipped()
+        => _logger.DidNotReceive().Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
 
     private int StartCount()
         => _tableDependency.ReceivedCalls()

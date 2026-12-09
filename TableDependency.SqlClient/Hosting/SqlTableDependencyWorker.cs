@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -79,35 +80,56 @@ public abstract class SqlTableDependencyWorker<TEntity>(
 
     private ITableDependency<TEntity>? _tableDependency;
 
-    // A rolled-back change comes back first on the next start, so only the change currently failing needs counting; another change failing replaces it.
-    private Guid? _failingChangeId;
-    private int _failingChangeAttempts;
+    /// <summary>How many change ids the poison tracking remembers before forgetting the oldest.</summary>
+    internal const int TrackedChangeLimit = 1024;
+
+    // Kept per change, and skips remembered, because a rollback redelivers the whole receive: a change skipped earlier in it comes back too.
+    private readonly Dictionary<Guid, int> _changeAttempts = [];
+    private readonly HashSet<Guid> _skippedChanges = [];
+    private readonly Queue<Guid> _trackedChanges = new();
 
     private async Task DispatchChangeAsync(RecordChangedEventArgs<TEntity> e, CancellationToken ct)
     {
+        if (e.ChangeId is { } skippedId && _skippedChanges.Contains(skippedId))
+        {
+            Logger.LogWarning("{Worker} acknowledged skipped change {ChangeId} again after a rollback redelivered it.", WorkerName, skippedId);
+            return;
+        }
+
         try
         {
             await HandleChangeAsync(e, ct);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested) && MaxChangeAttempts > 0 && e.ChangeId is { } changeId)
         {
-            if (_failingChangeId != changeId)
-            {
-                _failingChangeId = changeId;
-                _failingChangeAttempts = 0;
-            }
+            var attempts = _changeAttempts.GetValueOrDefault(changeId) + 1;
+            if (attempts is 1)
+                Track(changeId);
 
-            if (++_failingChangeAttempts < MaxChangeAttempts)
+            _changeAttempts[changeId] = attempts;
+            if (attempts < MaxChangeAttempts)
                 throw;
 
-            var attempts = _failingChangeAttempts;
-            _failingChangeId = null;
+            // Marked skipped only once the hook returns, so a hook that throws leaves the change to be delivered and offered again.
             await OnPoisonChangeAsync(e, ex, attempts, ct);
+            _changeAttempts.Remove(changeId);
+            _skippedChanges.Add(changeId);
             return;
         }
 
-        if (_failingChangeId == e.ChangeId)
-            _failingChangeId = null;
+        if (e.ChangeId is { } handledId)
+            _changeAttempts.Remove(handledId);
+    }
+
+    private void Track(Guid changeId)
+    {
+        _trackedChanges.Enqueue(changeId);
+        while (_trackedChanges.Count > TrackedChangeLimit)
+        {
+            var oldest = _trackedChanges.Dequeue();
+            _changeAttempts.Remove(oldest);
+            _skippedChanges.Remove(oldest);
+        }
     }
 
     /// <summary>Wait before the next attempt: <see cref="Delay"/> until escalation, then doubling per further failure up to <see cref="MaxDelay"/>, less up to 20% jitter so several workers do not retry in step.</summary>
