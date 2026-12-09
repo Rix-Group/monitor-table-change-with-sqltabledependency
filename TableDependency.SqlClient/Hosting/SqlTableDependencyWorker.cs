@@ -14,7 +14,7 @@ namespace TableDependency.SqlClient.Hosting;
 
 /// <summary>
 /// Background worker that keeps a <see cref="ITableDependency{T}"/> running: it verifies the database is reachable, builds and starts the listener, and retries on failure. After <see cref="MaxConsecutiveFailures"/> consecutive failures it escalates - a critical log and the injected <see cref="ITableDependencyWorkerHealth"/> faulted for manual intervention - and keeps retrying with a backoff capped at <see cref="MaxDelay"/>, unless <see cref="GiveUpAfterMaxConsecutiveFailures"/> asks it to stop.
-/// A change whose handler fails <see cref="MaxChangeAttempts"/> times is passed to <see cref="OnPoisonChangeAsync"/> and committed, so one bad row cannot stop every later change.
+/// A change whose handler keeps failing is never committed unhandled by default: it halts the listener and escalates. A worker may opt in, with <see cref="MaxChangeAttempts"/> and a durable <see cref="OnPoisonChangeAsync"/>, to set such a change aside and carry on.
 /// The listener is meant to run until it is stopped, so every return that has not set <see cref="ITableDependency{T}.ShuttingDown"/> is a failure - including a clean one, which is how a listener that swallowed its own fault reports a dead wait loop. That gives the retry a single failure path, so nothing can restart without the <see cref="Delay"/> backoff.
 /// A failure only resets the streak if the listener had reached <see cref="TableDependencyStatus.WaitingForNotification"/> and then stayed up longer than <see cref="Delay"/>. Connecting is therefore necessary but not sufficient: a listener that connects and dies straight back down still escalates, rather than resetting the streak every attempt and rebuilding Service Broker objects forever.
 /// The injected <see cref="ITableDependencyWorkerHealth"/> is recovered on that same status rather than per attempt, so it reads "a listener is connected" - never getting one up leaves readiness failed for the whole retry cycle instead of flapping with the <see cref="Delay"/>.
@@ -39,7 +39,7 @@ public abstract class SqlTableDependencyWorker<TEntity>(
 
     public TimeSpan Delay { get; set; } = TimeSpan.FromMinutes(1);
 
-    /// <summary>Consecutive failures (one per <see cref="Delay"/>) before the worker gives up and stops touching the database - ~10 minutes at the defaults. A listener that connected and then stayed up longer than <see cref="Delay"/> resets the count; one that never connected, or that died back down inside that window, does not.</summary>
+    /// <summary>Consecutive failures (one per <see cref="Delay"/>) before the worker escalates - ~10 minutes at the defaults. A listener that connected and then stayed up longer than <see cref="Delay"/> resets the count; one that never connected, or that died back down inside that window, does not.</summary>
     public int MaxConsecutiveFailures { get; set; } = 10;
 
     /// <summary>Upper bound on the wait between attempts once the worker has escalated; the wait doubles from <see cref="Delay"/> per failure past <see cref="MaxConsecutiveFailures"/>.</summary>
@@ -48,8 +48,8 @@ public abstract class SqlTableDependencyWorker<TEntity>(
     /// <summary>Stops the worker for good on escalation instead of retrying with backoff - the pre-11.1.1 behaviour.</summary>
     public bool GiveUpAfterMaxConsecutiveFailures { get; set; }
 
-    /// <summary>Handler failures for one change (by <see cref="RecordChangedEventArgs{T}.ChangeId"/>) before it goes to <see cref="OnPoisonChangeAsync"/> and is committed; 0 or less always rethrows. Keep it below <see cref="MaxConsecutiveFailures"/> so a poison change is skipped before it escalates the worker.</summary>
-    public int MaxChangeAttempts { get; set; } = 5;
+    /// <summary>Handler failures for one change (by <see cref="RecordChangedEventArgs{T}.ChangeId"/>) before it goes to <see cref="OnPoisonChangeAsync"/> and is committed. 0 (the default) never skips; a positive value requires the worker to override <see cref="OnPoisonChangeAsync"/>, or it fails to start.</summary>
+    public int MaxChangeAttempts { get; set; }
 
     /// <summary>Human-readable worker name used in log and health messages.</summary>
     protected abstract string WorkerName { get; }
@@ -71,7 +71,7 @@ public abstract class SqlTableDependencyWorker<TEntity>(
         return Task.CompletedTask;
     }
 
-    /// <summary>Called once a change has failed <see cref="MaxChangeAttempts"/> times; on return the change is committed and lost to the handler. The default logs it as critical. Throwing from here rethrows to the listener, so the change is delivered again.</summary>
+    /// <summary>Called once a change has failed <see cref="MaxChangeAttempts"/> times; it must store the change durably before returning, because on return the change is committed and never delivered again. Throwing keeps the change on the queue. The base only logs it as critical, so enabling skipping requires an override.</summary>
     protected virtual Task OnPoisonChangeAsync(RecordChangedEventArgs<TEntity> e, Exception exception, int attempts, CancellationToken ct)
     {
         Logger.LogCritical(exception, "{Worker} skipped change {ChangeId} ({ChangeType}) after {Attempts} failed attempts; it will not be delivered again.", WorkerName, e.ChangeId, e.ChangeType, attempts);
@@ -121,6 +121,9 @@ public abstract class SqlTableDependencyWorker<TEntity>(
             _changeAttempts.Remove(handledId);
     }
 
+    private bool OverridesPoisonHook()
+        => GetType().GetMethod(nameof(OnPoisonChangeAsync), System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.DeclaringType != typeof(SqlTableDependencyWorker<TEntity>);
+
     private void Track(Guid changeId)
     {
         _trackedChanges.Enqueue(changeId);
@@ -142,6 +145,15 @@ public abstract class SqlTableDependencyWorker<TEntity>(
         var backoff = Delay * Math.Pow(2, Math.Min(escalations + 1, 30));
         var capped = backoff > MaxDelay ? MaxDelay : backoff;
         return capped * (1 - Random.Shared.NextDouble() * 0.2);
+    }
+
+    // Checked here rather than in ExecuteAsync, which BackgroundService runs on a background thread, so a bad configuration fails the host's start instead of a running task.
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (MaxChangeAttempts > 0 && !OverridesPoisonHook())
+            throw new InvalidOperationException($"{WorkerName} sets MaxChangeAttempts to {MaxChangeAttempts} but does not override OnPoisonChangeAsync. A skipped change is committed and never delivered again, so the hook must store it durably first.");
+
+        return base.StartAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

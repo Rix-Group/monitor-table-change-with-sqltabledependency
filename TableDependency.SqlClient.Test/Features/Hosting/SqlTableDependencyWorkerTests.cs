@@ -649,6 +649,74 @@ public class SqlTableDependencyWorkerTests
         Assert.Same(_underTest.PoisonFault, error);
     }
 
+    // Life-critical default: a change that keeps failing halts the listener and escalates; it is never committed unhandled unless a worker opts in.
+    [Fact]
+    public async Task ExecuteAsync_ByDefault_NeverSkipsAPoisonChange()
+    {
+        // ARRANGE - MaxChangeAttempts left at its default.
+        _underTest.HandlerFault = new FormatException("bad row");
+        var onChanged = await StartAndCaptureOnChangedAsync();
+        var change = NewChange();
+
+        // ACT
+        List<Exception?> errors = [];
+        for (var i = 0; i < 20; i++)
+            errors.Add(await Record.ExceptionAsync(() => onChanged(change)));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Equal(0, _underTest.MaxChangeAttempts);
+        Assert.All(errors, error => Assert.Same(_underTest.HandlerFault, error));
+        AssertNoChangeSkipped();
+    }
+
+    [Fact]
+    public async Task StartAsync_SkippingEnabledWithoutAPoisonHook_FailsBeforeTouchingTheDatabase()
+    {
+        // ARRANGE - a worker that opts into skipping but would only log what it drops.
+        var worker = new NoPoisonHookWorker(_logger, _lifetime, _serviceProvider, _probe, _builder, _health) { MaxChangeAttempts = 3 };
+
+        // ACT
+        var error = await Record.ExceptionAsync(() => worker.StartAsync(TestContext.Current.CancellationToken));
+
+        // ASSERT
+        var invalid = Assert.IsType<InvalidOperationException>(error);
+        Assert.Contains("OnPoisonChangeAsync", invalid.Message);
+        await _probe.DidNotReceive().ThrowIfOfflineAsync(Arg.Any<CancellationToken>());
+        await _builder.DidNotReceive().BuildAsync(Arg.Any<ILogger?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task StartAsync_SkippingDisabledWithoutAPoisonHook_Starts()
+    {
+        // ARRANGE
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        var worker = new NoPoisonHookWorker(_logger, _lifetime, _serviceProvider, _probe, _builder, _health);
+
+        // ACT
+        await worker.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 0);
+        await worker.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Equal(1, StartCount());
+    }
+
+    private sealed class NoPoisonHookWorker(
+        ILogger logger,
+        IHostApplicationLifetime lifetime,
+        IServiceProvider serviceProvider,
+        ISqlServerProbe probe,
+        ITableDependencyBuilder<TestEntity> builder,
+        TableDependencyWorkerHealth health) : SqlTableDependencyWorker<TestEntity>(logger, lifetime, serviceProvider, probe, builder, health)
+    {
+        protected override string WorkerName => "No Hook Worker";
+
+        protected override Task HandleChangeAsync(RecordChangedEventArgs<TestEntity> e, CancellationToken ct)
+            => Task.CompletedTask;
+    }
+
     [Fact]
     public async Task ExecuteAsync_RoutesChangesToHandleChangeAsync()
     {
