@@ -272,6 +272,31 @@ internal class MyService(ILogger<MyService> logger, ITableDependencyBuilder<Cust
 }
 ```
 
+#### Run a listener as a hosted service
+The `TableDependency.SqlClient.Hosting` namespace includes `SqlTableDependencyWorker<T>`, a `BackgroundService` that keeps a listener running: it checks the database is reachable through an `ISqlServerProbe`, builds and starts the listener from your `ITableDependencyBuilder<T>`, retries with a delay when it stops, and after `MaxConsecutiveFailures` failures gives up and reports through `ITableDependencyWorkerHealth`. A failure only resets the count once the listener has reached `WaitingForNotification` and stayed up longer than `Delay`, so a listener that connects and drops straight back out still escalates.
+
+```C#
+internal sealed class CustomerWorker(
+    ILogger<CustomerWorker> logger,
+    IHostApplicationLifetime lifetime,
+    IServiceProvider serviceProvider,
+    ISqlServerProbe probe,
+    ITableDependencyBuilder<Customer> builder,
+    TableDependencyWorkerHealth health)
+    : SqlTableDependencyWorker<Customer>(logger, lifetime, serviceProvider, probe, builder, health)
+{
+    protected override string WorkerName => "Customer listener";
+
+    protected override Task HandleChangeAsync(RecordChangedEventArgs<Customer> e, CancellationToken ct)
+        => Task.CompletedTask;
+}
+
+services.AddSingleton<ISqlServerProbe>(new SqlConnectionProbe(connectionString)); // or your own probe
+services.AddSingleton<TableDependencyWorkerHealth>();
+services.AddHealthChecks().AddCheck<TableDependencyWorkerHealth>("customer-listener");
+services.AddHostedService<CustomerWorker>();
+```
+
 ## How track record table change is done
 SqlTableDependency's record change audit, provides the low-level implementation to receive database record table change notifications by creating SQL Server triggers, queues, and service broker that immediately notifies your application when a record table change happens.
 
