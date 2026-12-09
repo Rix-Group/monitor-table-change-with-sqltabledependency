@@ -461,4 +461,10 @@ Open-source software (OSS) is a type of computer software in which source code i
 
 ### Acknowledgements
 * [Christian Del Bianco](https://github.com/christiandelbianco/monitor-table-change-with-sqltabledependency), the original SqlTableDependency.
-* [Tomas Fabian's SqlTableDependency.Extensions](https://github.com/tomasfabian/Joker/tree/master/SqlTableDependency.Extensions) (part of [Joker](https://github.com/tomasfabian/Joker), MIT), whose reconnection provider, persistent lifetime scopes and issue tracker informed the self-healing, persisted listeners and hosting support here. No code is copied from it; any file that is carries its MIT notice.
+* Pull requests to the original project that are merged into this fork:
+  * [#215](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/215) by Mickaël Ivascot: the trigger's auto-drop running last, and stopping waiting on the right task.
+  * [#223](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/223) by Cédric Luthi: a clearer `ServiceBrokerNotEnabledException` message. Its `WITH ROLLBACK IMMEDIATE` was later dropped here, so enabling the broker never kills other sessions.
+  * [#231](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/231) by Sushant Kulkarni: listening to a table without a model class, which became the `ExpandoObject` support.
+  * [#254](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/254) by Alexis Nowikowski: no `UnobservedTaskException` when stopping, with the issue #253 test.
+  * [#232](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/232) by holden888 reported that existing queues weren't found when a persisted listener reused its objects. `Pr232Test` covers that case.
+* [Tomas Fabian's SqlTableDependency.Extensions](https://github.com/tomasfabian/Joker/tree/master/SqlTableDependency.Extensions) (part of [Joker](https://github.com/tomasfabian/Joker), MIT). Its observable change feed and buffered bulk notifier were the model for `ReadChangesAsync` and `ReadChangeBatchesAsync`, and its [issue #10](https://github.com/tomasfabian/Joker/issues/10) led to `NotifyOnUnmappedChanges`. The reconnection, persisted listeners and hosting worker here were developed separately. No code is copied from it.
