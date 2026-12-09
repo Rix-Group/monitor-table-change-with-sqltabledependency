@@ -28,6 +28,7 @@ public sealed class SqlServerRestartTest : IAsyncLifetime
         // A fixed host port, so the listener's connection string still points at the server after the restart.
         _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:latest").WithPortBinding(FreePort(), MsSqlBuilder.MsSqlPort).Build();
         await _container.StartAsync(TestContext.Current.CancellationToken);
+        await SqlServerStartup.WaitUntilSettledAsync(_container.GetConnectionString(), TestContext.Current.CancellationToken);
 
         await ExecuteAsync(_container.GetConnectionString(), $"CREATE DATABASE [{Database}]; ALTER DATABASE [{Database}] SET ENABLE_BROKER;");
         _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = Database }.ConnectionString;
@@ -58,6 +59,7 @@ public sealed class SqlServerRestartTest : IAsyncLifetime
         // ACT
         await _container.StopAsync(ct);
         await _container.StartAsync(ct);
+        await SqlServerStartup.WaitUntilSettledAsync(_container.GetConnectionString(), ct);
         await PollAsync(() => TryExecute($"INSERT INTO [{TableName}] (Name) VALUES ('after');"), TimeSpan.FromMinutes(2), ct);
 
         // ASSERT
