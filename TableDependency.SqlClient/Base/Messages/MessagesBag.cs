@@ -48,6 +48,9 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
 
     // Read from the end message's body; null for a message sent by a trigger older than 11.0.4.
     public Guid? ChangeId { get; private set; }
+
+    /// <summary>True when the trigger could not pair this change's old values with its row (a multi-row update that assigned a key column).</summary>
+    public bool OldValuesUnpaired { get; private set; }
     public bool Ready => Status is MessagesBagStatus.Collecting;
 
     public void Reset()
@@ -62,6 +65,7 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
 
             MessageType = GetMessageType(message.MessageType);
             ChangeId = null;
+            OldValuesUnpaired = false;
             Messages.Clear();
             return Status = MessagesBagStatus.Collecting;
         }
@@ -71,7 +75,9 @@ public sealed class MessagesBag(Encoding encoding, IList<string> startMessagesSi
             if (Status is not MessagesBagStatus.Collecting)
                 throw new MessageMisalignedException($"Received an EndMessege while current status is {Status}.");
 
-            ChangeId = message.Body is { Length: 16 } body ? new Guid(body) : null;
+            // 16 bytes of change id, then an optional flag byte; triggers deployed before the flag send only the id, which reads as paired.
+            ChangeId = message.Body is { Length: >= 16 } body ? new Guid(body.AsSpan(0, 16)) : null;
+            OldValuesUnpaired = message.Body is { Length: >= 17 } flagged && flagged[16] == 1;
 
             return Status = MessagesBagStatus.Ready;
         }

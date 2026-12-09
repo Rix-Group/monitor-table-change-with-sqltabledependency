@@ -16,10 +16,15 @@ public sealed class MultiRowUpdateOldValuesTest(DatabaseFixture databaseFixture)
         public int Version { get; set; }
     }
 
+    private sealed class NullableOnlyModel
+    {
+        public string? Note { get; set; }
+    }
+
     public override async ValueTask InitializeAsync()
         => await ExecuteAsync(
             $"IF OBJECT_ID('{TableName}', 'U') IS NOT NULL DROP TABLE [{TableName}]; "
-            + $"CREATE TABLE [{TableName}] ([Id] INT NOT NULL PRIMARY KEY CLUSTERED, [Code] INT NOT NULL, [Version] INT NOT NULL, [Pad] CHAR(500) NOT NULL DEFAULT ''); "
+            + $"CREATE TABLE [{TableName}] ([Id] INT NOT NULL PRIMARY KEY CLUSTERED, [Code] INT NOT NULL, [Version] INT NOT NULL, [Note] NVARCHAR(50) NULL, [Pad] CHAR(500) NOT NULL DEFAULT ''); "
             + $"CREATE UNIQUE NONCLUSTERED INDEX [IX_{TableName}_Code] ON [{TableName}] ([Code]); "
             + $"INSERT INTO [{TableName}] ([Id], [Code], [Version]) SELECT n, ({Rows} + 1 - n), n FROM (SELECT TOP ({Rows}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects) x;",
             TestContext.Current.CancellationToken);
@@ -106,6 +111,31 @@ public sealed class MultiRowUpdateOldValuesTest(DatabaseFixture databaseFixture)
         // ASSERT
         var update = Assert.Single(updates);
         Assert.Equal((5000, 7, 7), update);
+    }
+
+    [Fact]
+    public async Task SingleRowUpdate_FromAllNullOldValues_StillReportsTheOldEntity()
+    {
+        // ARRANGE
+        var ct = TestContext.Current.CancellationToken;
+        ConcurrentBag<(string? New, bool HasOld, string? Old)> updates = [];
+        await using var listener = await SqlTableDependency<NullableOnlyModel>.CreateSqlTableDependencyAsync(DependencyConnectionString, tableName: TableName, includeOldEntity: true, ct: ct);
+        listener.OnChanged += e =>
+        {
+            if (e.ChangeType is ChangeType.Update)
+                updates.Add((e.Entity.Note, e.OldEntity is not null, e.OldEntity?.Note));
+        };
+        await listener.StartAsync(timeout: 60, watchdogTimeout: 120, ct: ct);
+
+        // ACT
+        await ExecuteAsync($"UPDATE [{TableName}] SET [Note] = N'set' WHERE [Id] = 7", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (updates.IsEmpty && DateTime.UtcNow < deadline)
+            await Task.Delay(100, ct);
+
+        // ASSERT
+        var update = Assert.Single(updates);
+        Assert.Equal(("set", true, (string?)null), update);
     }
 
     private static async Task WaitForAsync<TItem>(ConcurrentBag<TItem> updates, CancellationToken ct)

@@ -1093,7 +1093,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             }));
 
         // The end message carries the change id: one NEWID per changed row, so a redelivered change keeps its id.
-        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] (CONVERT(VARBINARY(16), NEWID()))");
+        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] ({PrepareEndMessageBody()})");
 
         return string.Join(Environment.NewLine, sendList);
     }
@@ -1224,8 +1224,15 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             return string.Empty;
 
         var keyAssigned = string.Join(" OR ", _keyColumns.Select(k => $"UPDATE([{k}])"));
-        return $"IF ({keyAssigned}) AND (SELECT COUNT(*) FROM @deletedTable) > 1 UPDATE @exceptTable SET [RowNumber] = NULL";
+        return $"DECLARE @oldValuesUnpaired BIT; IF ({keyAssigned}) AND (SELECT COUNT(*) FROM @deletedTable) > 1 BEGIN SET @oldValuesUnpaired = 1; UPDATE @exceptTable SET [RowNumber] = NULL; END";
     }
+
+    // The change id, plus a flag byte when the statement above could not pair old rows. The flag is explicit because all-NULL old values look the same as unpaired ones.
+    // @oldValuesUnpaired is declared only in the update branch; T-SQL declarations are batch-scoped, so it reads NULL (unflagged) for inserts and deletes.
+    private string PrepareEndMessageBody()
+        => _includeOldEntity && _keyColumns.Count > 0
+            ? "CONVERT(VARBINARY(16), NEWID()) + CASE WHEN @oldValuesUnpaired = 1 THEN 0x01 ELSE 0x END"
+            : "CONVERT(VARBINARY(16), NEWID())";
 
     private async Task<Guid> BeginConversationAsync(SqlCommand sqlCommand, CancellationToken ct)
     {
