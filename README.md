@@ -458,3 +458,7 @@ Notification only when specific column is changes | ![Yes](img/YesSmall.png) | !
 
 ## Contributors
 Open-source software (OSS) is a type of computer software in which source code is released under a license in which the copyright holder grants users the rights to study, change, and distribute the software to anyone and for any purpose. Open-source software may be developed in a collaborative public manner. Please, feel free to help and contribute with this project adding your comments, issues, or bugs found as well as proposing fix and enhancements. [See contributors in the original repo](https://github.com/christiandelbianco/monitor-table-change-with-sqltabledependency/wiki/Contributors).
+
+### Acknowledgements
+* [Christian Del Bianco](https://github.com/christiandelbianco/monitor-table-change-with-sqltabledependency), the original SqlTableDependency.
+* [Tomas Fabian's SqlTableDependency.Extensions](https://github.com/tomasfabian/Joker/tree/master/SqlTableDependency.Extensions) (part of [Joker](https://github.com/tomasfabian/Joker), MIT), whose reconnection provider, persistent lifetime scopes and issue tracker informed the self-healing, persisted listeners and hosting support here. No code is copied from it; any file that is carries its MIT notice.
