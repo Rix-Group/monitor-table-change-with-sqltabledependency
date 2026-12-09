@@ -49,6 +49,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await _msSqlContainer.StartAsync(TestContext.Current.CancellationToken);
 
         var connectionString = _msSqlContainer.GetConnectionString();
+        await SqlServerStartup.WaitUntilSettledAsync(connectionString, TestContext.Current.CancellationToken);
 
         await using var sqlConnection = new SqlConnection(connectionString);
         await sqlConnection.OpenAsync();
