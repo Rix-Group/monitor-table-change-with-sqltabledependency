@@ -1,0 +1,169 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using TableDependency.SqlClient.Base.Enums;
+using TableDependency.SqlClient.Base.EventArgs;
+using TableDependency.SqlClient.Base.Interfaces;
+
+namespace TableDependency.SqlClient.Hosting;
+
+/// <summary>
+/// Background worker that keeps a <see cref="ITableDependency{T}"/> running: it verifies the database is reachable, builds and starts the listener, retries on failure with a delay, and after <see cref="MaxConsecutiveFailures"/> consecutive failures gives up and marks the injected <see cref="ITableDependencyWorkerHealth"/> faulted for manual intervention.
+/// The listener is meant to run until it is stopped, so every return that has not set <see cref="ITableDependency{T}.ShuttingDown"/> is a failure - including a clean one, which is how a listener that swallowed its own fault reports a dead wait loop. That gives the retry a single failure path, so nothing can restart without the <see cref="Delay"/> backoff.
+/// A failure only resets the streak if the listener had reached <see cref="TableDependencyStatus.WaitingForNotification"/> and then stayed up longer than <see cref="Delay"/>. Connecting is therefore necessary but not sufficient: a listener that connects and dies straight back down still escalates, rather than resetting the streak every attempt and rebuilding Service Broker objects forever.
+/// The injected <see cref="ITableDependencyWorkerHealth"/> is recovered on that same status rather than per attempt, so it reads "a listener is connected" - never getting one up leaves readiness failed for the whole retry cycle instead of flapping with the <see cref="Delay"/>.
+/// Implementations supply <see cref="WorkerName"/> and <see cref="HandleChangeAsync"/>.
+/// </summary>
+public abstract class SqlTableDependencyWorker<TEntity>(
+    ILogger logger,
+    IHostApplicationLifetime lifetime,
+    IServiceProvider serviceProvider,
+    ISqlServerProbe probe,
+    ITableDependencyBuilder<TEntity> builder,
+    ITableDependencyWorkerHealth health) : BackgroundService, IAsyncDisposable where TEntity : class, new()
+{
+    private readonly IHostApplicationLifetime _lifetime = lifetime;
+    private readonly ISqlServerProbe _probe = probe;
+    private readonly ITableDependencyBuilder<TEntity> _builder = builder;
+    private readonly ITableDependencyWorkerHealth _health = health;
+
+    protected ILogger Logger { get; } = logger;
+
+    protected IServiceProvider ServiceProvider { get; } = serviceProvider;
+
+    public TimeSpan Delay { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Consecutive failures (one per <see cref="Delay"/>) before the worker gives up and stops touching the database - ~10 minutes at the defaults. A listener that connected and then stayed up longer than <see cref="Delay"/> resets the count; one that never connected, or that died back down inside that window, does not.</summary>
+    public int MaxConsecutiveFailures { get; set; } = 10;
+
+    /// <summary>Human-readable worker name used in log and health messages.</summary>
+    protected abstract string WorkerName { get; }
+
+    /// <summary>Handles a change notification. Implementations resolve their own dependencies from <see cref="ServiceProvider"/>.</summary>
+    protected abstract Task HandleChangeAsync(RecordChangedEventArgs<TEntity> e, CancellationToken ct);
+
+    /// <summary>Called when the listener reports a status change. Override to customise; the default logs it.</summary>
+    protected virtual Task OnStatusChangedAsync(StatusChangedEventArgs e)
+    {
+        Logger.LogInformation("Table dependency status changed {Status}", e.Status);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Called when the listener reports an exception. Override to customise; the default logs it at warning - a fault the listener does not recover from is rethrown onto the retry path and logged there as an error with the attempt count, so logging it as an error here would double-count every listener death. A fault it does recover from is discarded, leaving this the only record of it.</summary>
+    protected virtual Task OnExceptionAsync(ExceptionEventArgs e)
+    {
+        Logger.LogWarning(e.Exception, "Table dependency errored with {Message}", e.Message);
+        return Task.CompletedTask;
+    }
+
+    private ITableDependency<TEntity>? _tableDependency;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _lifetime.ApplicationStopping, _lifetime.ApplicationStopped);
+        var ct = cts.Token;
+
+        var consecutiveFailures = 0;
+
+        while (!ct.IsCancellationRequested)
+        {
+            // Both are written by the listener's callback thread and read once StartAsync has completed; awaiting the listener (waitForStop: true, so the callbacks complete before the returned task does) orders those writes before the reads.
+            Exception? listenerFault = null;
+            long? connectedAt = null;
+
+            try
+            {
+                await _probe.ThrowIfOfflineAsync(ct);
+
+                var tableDependency = _tableDependency = await _builder.BuildAsync(Logger, ct);
+                tableDependency.OnChangedAsync = e => HandleChangeAsync(e, ct);
+                tableDependency.OnStatusChangedAsync = async e =>
+                {
+                    // WaitingForNotification, not Started: Started is raised before the connection is opened, so it says nothing about whether the listener came up. Timestamped rather than counted as a recovery outright, so the catch below can tell a listener that stayed up from one that dropped straight back out.
+                    // A re-established connection also makes any earlier fault stale - the listener only faults terminally today, but an implementation that recovers must not have its old exception reported as the cause of a later stop.
+                    if (e.Status is TableDependencyStatus.WaitingForNotification)
+                    {
+                        connectedAt = Stopwatch.GetTimestamp();
+                        listenerFault = null;
+
+                        // Recovered here rather than before StartAsync, which would clear the previous attempt's fault at the top of the next one and leave /health reading healthy throughout a crash loop. Tying it to the connection means health only says healthy while one was actually established.
+                        _health.Recover();
+                    }
+
+                    await OnStatusChangedAsync(e);
+                };
+                tableDependency.OnExceptionAsync = async e =>
+                {
+                    // ExceptionEventArgs.Exception is nullable; falling back to the message keeps a null one from hiding the fault and making a dead listener look like a clean stop.
+                    listenerFault = e.Exception ?? new InvalidOperationException(e.Message);
+                    await OnExceptionAsync(e);
+                };
+
+                await tableDependency.StartAsync(waitForStop: true, ct: ct);
+
+                // ShuttingDown is read here, before the finally disposes and clears the listener. Anything else is a failure and goes down the one retry path below - the listener raises OnException and returns normally when its own wait loop dies, so a clean return is not proof of a clean stop, and a return with no fault at all still means it is no longer listening.
+                // A token cancel (Windows service, IIS, IHost.StopAsync) is a clean stop too; only a signal latches ShuttingDown.
+                if (tableDependency.ShuttingDown is not true && !ct.IsCancellationRequested)
+                    ExceptionDispatchInfo.Throw(listenerFault ?? new InvalidOperationException($"{WorkerName} listener stopped without reporting an error."));
+
+                // Restarting here would rebuild Service Broker objects while the host is going away, and the linked token has not necessarily been cancelled yet.
+                Logger.LogInformation("{Worker} listener stopped for shutdown; not restarting.", WorkerName);
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                {
+                    Logger.LogInformation("{Worker} listener stopped for shutdown; not restarting.", WorkerName);
+                    break;
+                }
+
+                if (ct.IsCancellationRequested || _tableDependency?.ShuttingDown is true)
+                {
+                    // Same message as the clean-return path above, so shutdown reads the same in the logs whether or not the listener threw on its way out.
+                    Logger.LogWarning(ex, "{Worker} listener stopped for shutdown; not restarting.", WorkerName);
+                    break;
+                }
+
+                // A listener that connected and then held the connection for longer than the retry delay counts as a genuine recovery. Connecting alone does not: a listener that drops straight back out - a non-persisted one on an unusable Service Broker queue, say - would otherwise reset the streak every attempt and never escalate.
+                if (connectedAt is { } establishedAt && Stopwatch.GetElapsedTime(establishedAt) >= Delay)
+                    consecutiveFailures = 0;
+
+                if (++consecutiveFailures >= MaxConsecutiveFailures)
+                {
+                    Logger.LogCritical(ex, "{Worker} gave up after {Failures} consecutive failures; manual intervention required.", WorkerName, consecutiveFailures);
+                    _health.Fault($"{WorkerName} stopped after {consecutiveFailures} consecutive failures; manual intervention required. Last error: {ex.Message}");
+                    break;
+                }
+
+                Logger.LogError(ex, "Error in {Worker} (attempt {Attempt} of {Max}); retrying in {Delay}.", WorkerName, consecutiveFailures, MaxConsecutiveFailures, Delay);
+                _health.Fault($"Error in {WorkerName} (attempt {consecutiveFailures} of {MaxConsecutiveFailures}); retrying in {Delay}.");
+
+                // Released before the wait rather than after it, so a failed listener does not hold its connection and handlers through the delay.
+                await DisposeListenerAsync();
+                await Task.Delay(Delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            finally
+            {
+                await DisposeListenerAsync();
+            }
+        }
+    }
+
+    // Exchanged so ExecuteAsync's finally and a host DisposeAsync racing it after a shutdown timeout never dispose the same listener twice.
+    private async ValueTask DisposeListenerAsync()
+    {
+        if (Interlocked.Exchange(ref _tableDependency, null) is { } tableDependency)
+            await tableDependency.DisposeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DisposeListenerAsync();
+        base.Dispose();
+    }
+}

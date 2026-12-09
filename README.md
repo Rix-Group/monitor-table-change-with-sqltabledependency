@@ -152,6 +152,22 @@ private async Task OnStatusChangedAsync(StatusChangedEventArgs e)
     => _ = e.Status
 ```
 
+#### Read changes as a stream
+`ReadChangesAsync` (namespace `TableDependency.SqlClient.Streaming`) turns the listener into an `IAsyncEnumerable`. Call it before `StartAsync`. The listener waits for the loop body: a change counts as handled only when the loop asks for the next one, so a persisted listener still commits only what you processed. Leaving the loop early fails the change in hand; the listener stops with `StopDueToError`, and a persisted listener redelivers that change on its next start. The stream ends when the listener stops, when `StartAsync` fails, or when the listener is disposed. Several streams can share one listener; closing one doesn't affect the others. Once every stream has closed, a change with no reader (and no `OnChangedAsync` of yours to go to) is refused, never committed unread: the listener stops with `StopDueToError`, and a persisted listener redelivers that change on its next start. Don't `await StopAsync()` inside the loop body: the stop waits for the change you are holding.
+```C#
+var changes = dep.ReadChangesAsync(ct);
+await dep.StartAsync(ct: ct);
+
+await foreach (var change in changes)
+    await HandleAsync(change.Entity, ct);
+```
+
+`ReadChangeBatchesAsync(maxCount, maxWait)` hands out lists of up to `maxCount` changes. Each list is sent once it is full, or `maxWait` after the batch starts collecting (`Timeout.InfiniteTimeSpan` batches by count only). To fill a batch it has to accept changes before you process them, so a persisted listener commits buffered changes early: a change still in the buffer when the process dies is lost. Cancelling the stream's token hands over every buffered change as final batches before the loop throws `OperationCanceledException`; leaving the loop with `break` drops them, so cancel instead if you need them. When the buffer holds `maxCount` changes, the listener waits.
+```C#
+await foreach (var batch in dep.ReadChangeBatchesAsync(50, TimeSpan.FromSeconds(1), ct))
+    await RefreshCacheAsync(batch.Select(c => c.Entity.Id), ct);
+```
+
 #### Logging with ILogger
 ```C#
 await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependencyAsync(
@@ -159,11 +175,22 @@ await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependenc
     logger: logger);
 ```
 
+#### Notify every update, even when no mapped column changed
+By default an update is notified only when a mapped column changed. So a model that maps only the key never hears about updates, because the key doesn't change. Set `NotifyOnUnmappedChanges = true` (on the listener before `StartAsync`, or on a builder) to be notified of every updated row. Then you can re-read the row yourself:
+```C#
+public class CustomerKey { public int Id { get; set; } }
+
+await using var dep = await SqlTableDependency<CustomerKey>.CreateSqlTableDependencyAsync(
+    connectionString,
+    tableName: "Customers");
+dep.NotifyOnUnmappedChanges = true;
+```
+
 #### Include old values
 ```C#
 await using var dep = await SqlTableDependency<Customer>.CreateSqlTableDependencyAsync(
     connectionString,
-    includeOldValues: true);
+    includeOldEntity: true);
 
 dep.OnChanged += OnChanged;
 
@@ -175,12 +202,15 @@ public void OnChanged(RecordChangedEventArgs<Customer> e)
     Console.WriteLine("Name: " + changedEntity.Name);
     Console.WriteLine("Surname: " + changedEntity.Surname);
 
-    var oldEntity = e.EntityOldValues;
-    Console.WriteLine("Old ID: " + oldEntity.Id);
-    Console.WriteLine("Old Name: " + oldEntity.Name);
-    Console.WriteLine("Old Surname: " + oldEntity.Surname);
+    if (e.OldEntity is { } oldEntity)
+    {
+        Console.WriteLine("Old ID: " + oldEntity.Id);
+        Console.WriteLine("Old Name: " + oldEntity.Name);
+        Console.WriteLine("Old Surname: " + oldEntity.Surname);
+    }
 }
 ```
+`OldEntity` is set only for updates, and is null when the old row can't be identified: a statement that updates several rows and assigns a key column (e.g. `SET Id = Id + 1`). SQL Server gives no way to tell which old row became which new one then, so no old values are reported rather than another row's. A single-row update that changes the key keeps its old values. A statement that assigns the key to itself (`SET Id = Id`) counts as assigning it.
 
 #### Apply filter with LINQ expression
 ```C#
@@ -270,6 +300,31 @@ internal class MyService(ILogger<MyService> logger, ITableDependencyBuilder<Cust
         await dep.StartAsync(ct: ct);
     }
 }
+```
+
+#### Run a listener as a hosted service
+The `TableDependency.SqlClient.Hosting` namespace includes `SqlTableDependencyWorker<T>`, a `BackgroundService` that keeps a listener running: it checks the database is reachable through an `ISqlServerProbe`, builds and starts the listener from your `ITableDependencyBuilder<T>`, retries with a delay when it stops, and after `MaxConsecutiveFailures` failures gives up and reports through `ITableDependencyWorkerHealth`. A failure only resets the count once the listener has reached `WaitingForNotification` and stayed up longer than `Delay`, so a listener that connects and drops straight back out still escalates.
+
+```C#
+internal sealed class CustomerWorker(
+    ILogger<CustomerWorker> logger,
+    IHostApplicationLifetime lifetime,
+    IServiceProvider serviceProvider,
+    ISqlServerProbe probe,
+    ITableDependencyBuilder<Customer> builder,
+    TableDependencyWorkerHealth health)
+    : SqlTableDependencyWorker<Customer>(logger, lifetime, serviceProvider, probe, builder, health)
+{
+    protected override string WorkerName => "Customer listener";
+
+    protected override Task HandleChangeAsync(RecordChangedEventArgs<Customer> e, CancellationToken ct)
+        => Task.CompletedTask;
+}
+
+services.AddSingleton<ISqlServerProbe>(new SqlConnectionProbe(connectionString)); // or your own probe
+services.AddSingleton<TableDependencyWorkerHealth>();
+services.AddHealthChecks().AddCheck<TableDependencyWorkerHealth>("customer-listener");
+services.AddHostedService<CustomerWorker>();
 ```
 
 ## How track record table change is done
@@ -406,3 +461,13 @@ Notification only when specific column is changes | ![Yes](img/YesSmall.png) | !
 
 ## Contributors
 Open-source software (OSS) is a type of computer software in which source code is released under a license in which the copyright holder grants users the rights to study, change, and distribute the software to anyone and for any purpose. Open-source software may be developed in a collaborative public manner. Please, feel free to help and contribute with this project adding your comments, issues, or bugs found as well as proposing fix and enhancements. [See contributors in the original repo](https://github.com/christiandelbianco/monitor-table-change-with-sqltabledependency/wiki/Contributors).
+
+### Acknowledgements
+* [Christian Del Bianco](https://github.com/christiandelbianco/monitor-table-change-with-sqltabledependency), the original SqlTableDependency.
+* Pull requests to the original project that are merged into this fork:
+  * [#215](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/215) by Mickaël Ivascot: the trigger's auto-drop running last, and stopping waiting on the right task.
+  * [#223](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/223) by Cédric Luthi: a clearer `ServiceBrokerNotEnabledException` message. Its `WITH ROLLBACK IMMEDIATE` was later dropped here, so enabling the broker never kills other sessions.
+  * [#231](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/231) by Sushant Kulkarni: listening to a table without a model class, which became the `ExpandoObject` support.
+  * [#254](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/254) by Alexis Nowikowski: no `UnobservedTaskException` when stopping, with the issue #253 test.
+  * [#232](https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency/pull/232) by holden888 reported that existing queues weren't found when a persisted listener reused its objects. `Pr232Test` covers that case.
+* [Tomas Fabian's SqlTableDependency.Extensions](https://github.com/tomasfabian/Joker/tree/master/SqlTableDependency.Extensions) (part of [Joker](https://github.com/tomasfabian/Joker), MIT). Its observable change feed and buffered bulk notifier were the model for `ReadChangesAsync` and `ReadChangeBatchesAsync`, and its [issue #10](https://github.com/tomasfabian/Joker/issues/10) led to `NotifyOnUnmappedChanges`.

@@ -1,0 +1,511 @@
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+using System.Diagnostics;
+using System.Globalization;
+using TableDependency.SqlClient.Base.Enums;
+using TableDependency.SqlClient.Base.EventArgs;
+using TableDependency.SqlClient.Base.Interfaces;
+
+using TableDependency.SqlClient.Hosting;
+
+namespace TableDependency.SqlClient.Test.Features.Hosting;
+
+public class SqlTableDependencyWorkerTests
+{
+    private readonly ILogger _logger = Substitute.For<ILogger>();
+    private readonly IHostApplicationLifetime _lifetime = Substitute.For<IHostApplicationLifetime>();
+    private readonly IServiceProvider _serviceProvider = Substitute.For<IServiceProvider>();
+    private readonly ISqlServerProbe _probe = Substitute.For<ISqlServerProbe>();
+    private readonly ITableDependencyBuilder<TestEntity> _builder = Substitute.For<ITableDependencyBuilder<TestEntity>>();
+    private readonly ITableDependency<TestEntity> _tableDependency = Substitute.For<ITableDependency<TestEntity>>();
+    private readonly TableDependencyWorkerHealth _health = new();
+
+    private readonly TestWorker _underTest;
+
+    public SqlTableDependencyWorkerTests()
+    {
+        _builder.BuildAsync(Arg.Any<ILogger?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => _tableDependency);
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>()));
+
+        _tableDependency.DisposeAsync()
+            .Returns(_ => ValueTask.CompletedTask);
+
+        _underTest = new(_logger, _lifetime, _serviceProvider, _probe, _builder, _health)
+        {
+            Delay = TimeSpan.FromSeconds(0.5)
+        };
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RetriesUntilDatabaseOnline()
+    {
+        // ARRANGE - ThrowIfOffline surfaces the real error on the first attempt, then succeeds.
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("offline")), _ => Task.CompletedTask);
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 0);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        await _probe.Received(2)
+            .ThrowIfOfflineAsync(Arg.Any<CancellationToken>());
+        await _tableDependency.Received(1)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        await _tableDependency.Received(1)
+            .DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RetriesWhenListenerFails_AndRecoversHealth()
+    {
+        // ARRANGE - first start throws, second start connects (WaitingForNotification) and keeps running.
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("start failed")),
+                async callInfo =>
+                {
+                    await onStatusChanged!(new(TableDependencyStatus.WaitingForNotification, "server", "database", "sender", CultureInfo.CurrentCulture));
+                    await Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>());
+                });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => _health.IsHealthy && StartCount() > 1);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - retried, and the transient fault was cleared by the connection, not merely by the next attempt starting.
+        await _tableDependency.Received(2)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        await _tableDependency.Received(2)
+            .DisposeAsync();
+        Assert.True(_health.IsHealthy);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DoesNotRecoverHealthUntilListenerConnects()
+    {
+        // ARRANGE - the first run fails, the second parks without ever reaching WaitingForNotification. Recovering per attempt instead of per connection would report healthy for the whole of that parked run.
+        _underTest.Delay = TimeSpan.FromSeconds(0.05);
+        _underTest.MaxConsecutiveFailures = 10;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("start failed")),
+                callInfo => Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>()));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 1);
+
+        // ASSERT - read while the second run is parked, so the state cannot move under the assertions.
+        Assert.Equal(2, StartCount());
+        Assert.False(_health.IsHealthy);
+        Assert.Equal("Error in Test Worker (attempt 1 of 10); retrying in 00:00:00.0500000.", _health.Reason);
+
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_GivesUpAfterMaxConsecutiveFailures()
+    {
+        // ARRANGE
+        _underTest.Delay = TimeSpan.FromSeconds(0.1);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("start failed")));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - stopped after exactly MaxConsecutiveFailures attempts, marked unhealthy with the last error.
+        await _tableDependency.Received(3)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        Assert.False(_health.IsHealthy);
+        Assert.Equal("Test Worker stopped after 3 consecutive failures; manual intervention required. Last error: start failed", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DoesNotGiveUpWhenFailuresAreSeparatedByHealthyRuns()
+    {
+        // ARRANGE - every run connects and then holds the connection for longer than Delay before throwing, which is what makes it a genuine recovery, so failures are never consecutive.
+        _underTest.Delay = TimeSpan.FromSeconds(0.05);
+        _underTest.MaxConsecutiveFailures = 2;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(async callInfo =>
+            {
+                await onStatusChanged!(new(TableDependencyStatus.WaitingForNotification, "server", "database", "sender", CultureInfo.CurrentCulture));
+                await Task.Delay(_underTest.Delay * 3, callInfo.Arg<CancellationToken>());
+                throw new InvalidOperationException("start failed after running");
+            });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > _underTest.MaxConsecutiveFailures);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - kept retrying past MaxConsecutiveFailures without ever giving up, because each healthy run reset the streak.
+        var starts = StartCount();
+        Assert.True(starts > _underTest.MaxConsecutiveFailures, $"Expected more than {_underTest.MaxConsecutiveFailures} starts, got {starts}.");
+        _logger.DidNotReceive().Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    // Listener raises OnException then returns normally; a null Exception must still count, using the event message.
+    [Theory]
+    [InlineData("listener died", "message", "listener died")]
+    [InlineData(null, "listener died with no exception", "listener died with no exception")]
+    public async Task ExecuteAsync_GivesUpWhenListenerSwallowsItsOwnFault(string? exceptionMessage, string eventMessage, string expectedLastError)
+    {
+        // ARRANGE
+        _underTest.Delay = TimeSpan.FromSeconds(0.1);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<ExceptionEventArgs, Task>? onException = null;
+        _tableDependency.When(td => td.OnExceptionAsync = Arg.Any<Func<ExceptionEventArgs, Task>>())
+            .Do(callInfo => onException = callInfo.Arg<Func<ExceptionEventArgs, Task>>());
+
+        var exception = exceptionMessage is null ? null : new InvalidOperationException(exceptionMessage);
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => onException!(new(eventMessage, exception, "server", "database", "sender", CultureInfo.CurrentCulture)));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - the swallowed fault counted towards the streak instead of resetting it, so the worker gave up and faulted health.
+        await _tableDependency.Received(3)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        Assert.False(_health.IsHealthy);
+        Assert.Equal($"Test Worker stopped after 3 consecutive failures; manual intervention required. Last error: {expectedLastError}", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DoesNotTreatStartedAsRecovery()
+    {
+        // ARRANGE - Started is raised before the listener opens its connection, so it is no evidence the listener came up and must not reset the streak.
+        _underTest.Delay = TimeSpan.FromSeconds(0.1);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await onStatusChanged!(new(TableDependencyStatus.Started, "server", "database", "sender", CultureInfo.CurrentCulture));
+                throw new InvalidOperationException("connection never opened");
+            });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        await _tableDependency.Received(3)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        Assert.False(_health.IsHealthy);
+        Assert.Equal("Test Worker stopped after 3 consecutive failures; manual intervention required. Last error: connection never opened", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_GivesUpWhenListenerConnectsThenDiesImmediately()
+    {
+        // ARRANGE - every run reaches WaitingForNotification and then dies straight back down. Connecting is not on its own a recovery, or this crash loop would reset the streak every attempt and rebuild Service Broker objects forever without ever alarming.
+        _underTest.Delay = TimeSpan.FromSeconds(0.1);
+        _underTest.MaxConsecutiveFailures = 3;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await onStatusChanged!(new(TableDependencyStatus.WaitingForNotification, "server", "database", "sender", CultureInfo.CurrentCulture));
+                throw new InvalidOperationException("queue unusable");
+            });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        await _tableDependency.Received(3)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        Assert.False(_health.IsHealthy);
+        Assert.Equal("Test Worker stopped after 3 consecutive failures; manual intervention required. Last error: queue unusable", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CountsCleanReturnAsFailureAndDoesNotReportAStaleFault()
+    {
+        // ARRANGE - the listener reports a fault, re-establishes its connection, then returns without reporting anything further. It is no longer listening, so that counts as a failure, but the cleared fault is stale and must not be named as the cause.
+        _underTest.Delay = TimeSpan.FromSeconds(0.05);
+        _underTest.MaxConsecutiveFailures = 1;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        Func<ExceptionEventArgs, Task>? onException = null;
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+        _tableDependency.When(td => td.OnExceptionAsync = Arg.Any<Func<ExceptionEventArgs, Task>>())
+            .Do(callInfo => onException = callInfo.Arg<Func<ExceptionEventArgs, Task>>());
+
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await onException!(new("transient", new InvalidOperationException("connection dropped"), "server", "database", "sender", CultureInfo.CurrentCulture));
+                await onStatusChanged!(new(TableDependencyStatus.WaitingForNotification, "server", "database", "sender", CultureInfo.CurrentCulture));
+            });
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - the clean return was counted, attributed to the synthetic stop rather than the reconnected-away fault.
+        Assert.False(_health.IsHealthy);
+        Assert.Equal("Test Worker stopped after 1 consecutive failures; manual intervention required. Last error: Test Worker listener stopped without reporting an error.", _health.Reason);
+        Assert.DoesNotContain("connection dropped", _health.Reason);
+    }
+
+    // The listener signals shutdown either way; only whether it also throws differs, and the clean return is the StopDueToProcessShutdown path, which the loop condition alone cannot catch because the listener is disposed and cleared before it is re-evaluated.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_StopsRetryingWhenListenerIsShuttingDown(bool listenerThrows)
+    {
+        // ARRANGE - a short delay so a worker that wrongly restarts racks up starts well inside the wait below.
+        _underTest.Delay = TimeSpan.FromSeconds(0.05);
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _tableDependency.ShuttingDown
+            .Returns(true);
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => listenerThrows
+                ? Task.FromException(new InvalidOperationException("start failed"))
+                : Task.CompletedTask);
+
+        // ACT - waiting on the absence of a second start, so this only returns early when the worker got it wrong. The timeout is a handful of Delays, which is all a wrongly-restarting worker needs to rack one up.
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 1, TimeSpan.FromSeconds(0.3));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT - did not keep retrying once the listener signalled shutdown.
+        await _tableDependency.Received(1)
+            .StartAsync(120, 180, true, Arg.Any<CancellationToken>());
+        await _tableDependency.Received(1)
+            .DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_HandlerFault_IsRethrownToTheListener()
+    {
+        // ARRANGE
+        Func<RecordChangedEventArgs<TestEntity>, Task>? onChanged = null;
+        _underTest.HandlerFault = new FormatException("handler failed");
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        _tableDependency.When(td => td.OnChangedAsync = Arg.Any<Func<RecordChangedEventArgs<TestEntity>, Task>>())
+            .Do(callInfo => onChanged = callInfo.Arg<Func<RecordChangedEventArgs<TestEntity>, Task>>());
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => onChanged is not null);
+        var error = await Record.ExceptionAsync(() => onChanged!(new(ChangeType.Insert, new TestEntity())));
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        Assert.Same(_underTest.HandlerFault, error);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DatabaseNeverOnline_GivesUpWithoutBuildingAListener()
+    {
+        // ARRANGE
+        _underTest.Delay = TimeSpan.FromSeconds(0.05);
+        _underTest.MaxConsecutiveFailures = 3;
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new TimeoutException("offline")));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(GaveUp);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        await _probe.Received(3).ThrowIfOfflineAsync(Arg.Any<CancellationToken>());
+        await _builder.DidNotReceive().BuildAsync(Arg.Any<ILogger?>(), Arg.Any<CancellationToken>());
+        Assert.False(_health.IsHealthy);
+        Assert.Contains("offline", _health.Reason);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RoutesChangesToHandleChangeAsync()
+    {
+        // ARRANGE
+        Func<RecordChangedEventArgs<TestEntity>, Task>? onChanged = null;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _tableDependency.When(td => td.OnChangedAsync = Arg.Any<Func<RecordChangedEventArgs<TestEntity>, Task>>())
+            .Do(callInfo => onChanged = callInfo.Arg<Func<RecordChangedEventArgs<TestEntity>, Task>>());
+
+        // ACT
+        await _underTest.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => onChanged is not null);
+
+        if (onChanged is null)
+            Assert.Fail("OnChangedAsync was not assigned.");
+
+        var args = new RecordChangedEventArgs<TestEntity>(ChangeType.Insert, new TestEntity());
+        await onChanged(args);
+
+        await _underTest.StopAsync(CancellationToken.None);
+
+        // ASSERT
+        Assert.Same(args, Assert.Single(_underTest.Handled));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LogsStatusChangesAndListenerExceptions()
+    {
+        // ARRANGE
+        Func<StatusChangedEventArgs, Task>? onStatusChanged = null;
+        Func<ExceptionEventArgs, Task>? onException = null;
+
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _tableDependency.When(td => td.OnStatusChangedAsync = Arg.Any<Func<StatusChangedEventArgs, Task>>())
+            .Do(callInfo => onStatusChanged = callInfo.Arg<Func<StatusChangedEventArgs, Task>>());
+        _tableDependency.When(td => td.OnExceptionAsync = Arg.Any<Func<ExceptionEventArgs, Task>>())
+            .Do(callInfo => onException = callInfo.Arg<Func<ExceptionEventArgs, Task>>());
+
+        // ACT
+        await _underTest.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => onStatusChanged is not null && onException is not null);
+
+        if (onStatusChanged is null || onException is null)
+            Assert.Fail("Listener callbacks were not assigned.");
+
+        await onStatusChanged(new(TableDependencyStatus.Started, "server", "database", "sender", CultureInfo.CurrentCulture));
+        await onException(new("message", new Exception(), "server", "database", "sender", CultureInfo.CurrentCulture));
+
+        await _underTest.StopAsync(CancellationToken.None);
+
+        // ASSERT
+        _logger.Received().Log(LogLevel.Information, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("status changed")), null, Arg.Any<Func<object, Exception?, string>>());
+        // Warning, not Error: a fault the listener does not recover from is rethrown onto the retry path and logged there with the attempt count, so logging it as an error here would duplicate it. A fault it does recover from is discarded, leaving this warning as the only record.
+        _logger.Received().Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("errored with")), Arg.Any<Exception>(), Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_GracefulHostStopWithoutSignal_LogsNoWarning(bool listenerThrows)
+    {
+        // ARRANGE
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        _tableDependency.StartAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => listenerThrows
+                ? Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>())
+                : Task.Delay(Timeout.InfiniteTimeSpan, callInfo.Arg<CancellationToken>()).ContinueWith(_ => { }, TaskScheduler.Default));
+
+        // ACT
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 0);
+        await _underTest.StopAsync(TestContext.Current.CancellationToken);
+
+        // ASSERT
+        _logger.DidNotReceive().Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception?>(), Arg.Any<Func<object, Exception?, string>>());
+        _logger.Received().Log(LogLevel.Information, Arg.Any<EventId>(), Arg.Is<object>(o => o != null && o.ToString()!.Contains("stopped for shutdown")), Arg.Any<Exception?>(), Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DisposesTableDependency()
+    {
+        // ARRANGE
+        _probe.ThrowIfOfflineAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        await _underTest.StartAsync(TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => StartCount() > 0);
+
+        // ACT
+        await _underTest.DisposeAsync();
+
+        // ASSERT
+        await _tableDependency.Received()
+            .DisposeAsync();
+    }
+
+    private int StartCount()
+        => _tableDependency.ReceivedCalls()
+            .Count(c => c.GetMethodInfo().Name == nameof(ITableDependency<TestEntity>.StartAsync));
+
+    /// <summary>True once the worker has given up - only the terminal fault message mentions the streak, the per-attempt ones do not.</summary>
+    private bool GaveUp()
+        => _health.Reason?.Contains("consecutive failures") is true;
+
+    /// <summary>Polls instead of sleeping a fixed span, so a passing test costs only as long as the worker needs. Returns on timeout and lets the assertions report the real failure.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null)
+    {
+        var startedAt = Stopwatch.GetTimestamp();
+        var limit = timeout ?? TimeSpan.FromSeconds(5);
+
+        while (!condition())
+        {
+            if (Stopwatch.GetElapsedTime(startedAt) > limit)
+                return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(20), TestContext.Current.CancellationToken);
+        }
+    }
+}

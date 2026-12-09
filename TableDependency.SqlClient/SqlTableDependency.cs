@@ -166,6 +166,12 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     public bool ActivateDatabaseLogging { get; set; }
 
     /// <summary>
+    /// When false (the default), an update raises no notification unless one of the mapped columns changed, so a model holding only the key never hears about updates.
+    /// When true, every updated row is notified, which lets a key-only model react to any change and re-read the row. Applied when the trigger is created, so set it before <see cref="StartAsync"/>.
+    /// </summary>
+    public bool NotifyOnUnmappedChanges { get; set; }
+
+    /// <summary>
     /// Specifies the owner of the service to the specified database user.
     /// When a new service is created it is owned by the principal specified in the AUTHORIZATION clause. Server, database, and schema names cannot be specified. The service_name must be a valid sysname.
     /// When the current user is dbo or sa, owner_name may be the name of any valid user or role.
@@ -355,6 +361,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
                 throw new TableWithNoKeyException(TableName);
         }
 
+        // Old values can only be paired while the key is unchanged, so the trigger needs the key to tell.
+        if (_includeOldEntity && _keyColumns.Count is 0)
+            _keyColumns = await GetKeyColumnsListAsync(ct);
+
         _notifyOn = notifyOn;
         _filter = filter;
     }
@@ -381,17 +391,26 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         if (OnChanged is null && OnChangedAsync is null)
             throw new NoSubscriberException();
 
-        await NotifyListenersAboutStatus(TableDependencyStatus.Starting);
+        try
+        {
+            await NotifyListenersAboutStatus(TableDependencyStatus.Starting);
 
-        _processableMessages = [.. BuildProcessableMessagesList()];
-        _watchdogTimeout = watchdogTimeout;
-        await CreateDatabaseObjectsAsync(watchdogTimeout, repair: false, ct);
-        _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _shuttingDown = false;
-        _shutdownSignalRegistrations = RegisterShutdownSignals();
+            _processableMessages = [.. BuildProcessableMessagesList()];
+            _watchdogTimeout = watchdogTimeout;
+            await CreateDatabaseObjectsAsync(watchdogTimeout, repair: false, ct);
+            _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _shuttingDown = false;
+            _shutdownSignalRegistrations = RegisterShutdownSignals();
 
-        LogDebug("Starting wait for notifications.");
-        _task = WaitForNotificationsAsync(timeout, watchdogTimeout, _cancellationTokenSource.Token);
+            LogDebug("Starting wait for notifications.");
+            _task = WaitForNotificationsAsync(timeout, watchdogTimeout, _cancellationTokenSource.Token);
+        }
+        catch when (_task is null)
+        {
+            // The receive loop never ran, so nothing else will report the stop: a change stream waiting on this listener would otherwise wait forever.
+            await TryNotifyStoppedAsync(TableDependencyStatus.StopDueToError);
+            throw;
+        }
 
         LogInformation("Waiting for receiving {TableName}'s records change notifications.", ("TableName", TableName));
         if (waitForStop)
@@ -427,6 +446,10 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
     {
         await StopAsync();
         _cancellationTokenSource?.Dispose();
+
+        // A listener disposed without ever reaching a stop (never started) still tells its subscribers it is done, so a change stream on it ends.
+        if (Status is not (TableDependencyStatus.StopDueToCancellation or TableDependencyStatus.StopDueToError or TableDependencyStatus.StopDueToProcessShutdown))
+            await TryNotifyStoppedAsync(TableDependencyStatus.StopDueToCancellation);
 
         OnException = null;
         OnExceptionAsync = null;
@@ -1070,7 +1093,7 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             }));
 
         // The end message carries the change id: one NEWID per changed row, so a redelivered change keeps its id.
-        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] (CONVERT(VARBINARY(16), NEWID()))");
+        sendList.Add($"{Environment.NewLine + Spacer(16)};SEND ON CONVERSATION @conversationHandle MESSAGE TYPE [{string.Format(_endMessageTemplate, NamingPrefix)}] ({PrepareEndMessageBody()})");
 
         return string.Join(Environment.NewLine, sendList);
     }
@@ -1166,12 +1189,14 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         if (!string.IsNullOrWhiteSpace(updateDmlScript))
             insertedAndDeletedTableVariable += $"{Spacer(12)}{updateDmlScript}{Environment.NewLine}";
 
-        string insertIntoExceptStatement = _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
+        string insertIntoExceptStatement = NotifyOnUnmappedChanges || _userInterestedColumns.Any(tableColumn => tableColumn.IsRowVersionOrTimestamp())
             ? $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable"
             : $"{insertedAndDeletedTableVariable}{Spacer(12)}INSERT INTO @exceptTable SELECT [RowNumber],{sBuilderColumns} FROM @insertedTable EXCEPT SELECT [RowNumber],{sBuilderColumns} FROM @deletedTable";
 
         if (_includeOldEntity)
         {
+            insertIntoExceptStatement += $"{Environment.NewLine}{Spacer(12)}{PrepareDropUnpairableOldRowsStatement()}";
+
             comma = new Separator(2, ",");
             sBuilderColumns = new StringBuilder();
             foreach (var columnName in _userInterestedColumns.Select(c => c.Name))
@@ -1190,6 +1215,24 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
             ? string.Format(SqlScripts.InsertInTableVariableConsideringUpdateOf, columnsForUpdateOf, ChangeType.Update, insertIntoExceptTableStatement)
             : string.Format(SqlScripts.InsertInTableVariable, ChangeType.Update, insertIntoExceptTableStatement);
     }
+
+    // INSERTED and DELETED come back in the same order unless the update assigns a key column: a multi-row key change (e.g. SET Id = 201 - Id) returns them in different orders, and pairing by row number then gave each row another row's old values.
+    // No pairing is possible then (the key is the only link between old and new row), so such an update reports no old values; a single-row one has only one pairing and keeps them.
+    private string PrepareDropUnpairableOldRowsStatement()
+    {
+        if (_keyColumns.Count is 0)
+            return string.Empty;
+
+        var keyAssigned = string.Join(" OR ", _keyColumns.Select(k => $"UPDATE([{k}])"));
+        return $"DECLARE @oldValuesUnpaired BIT; IF ({keyAssigned}) AND (SELECT COUNT(*) FROM @deletedTable) > 1 BEGIN SET @oldValuesUnpaired = 1; UPDATE @exceptTable SET [RowNumber] = NULL; END";
+    }
+
+    // The change id, plus a flag byte when the statement above could not pair old rows. The flag is explicit because all-NULL old values look the same as unpaired ones.
+    // @oldValuesUnpaired is declared only in the update branch; T-SQL declarations are batch-scoped, so it reads NULL (unflagged) for inserts and deletes.
+    private string PrepareEndMessageBody()
+        => _includeOldEntity && _keyColumns.Count > 0
+            ? "CONVERT(VARBINARY(16), NEWID()) + CASE WHEN @oldValuesUnpaired = 1 THEN 0x01 ELSE 0x END"
+            : "CONVERT(VARBINARY(16), NEWID())";
 
     private async Task<Guid> BeginConversationAsync(SqlCommand sqlCommand, CancellationToken ct)
     {
@@ -1749,6 +1792,19 @@ public sealed class SqlTableDependency<T> : ITableDependency<T> where T : class,
         OnException?.Invoke(eventArgs);
         if (OnExceptionAsync is not null)
             await OnExceptionAsync.Invoke(eventArgs);
+    }
+
+    // Best effort: a throwing status handler must not replace the exception being reported or fail a dispose.
+    private async Task TryNotifyStoppedAsync(TableDependencyStatus status)
+    {
+        try
+        {
+            await NotifyListenersAboutStatus(status);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Status handler failed while reporting {Status}.", ("Status", status));
+        }
     }
 
     private async Task NotifyListenersAboutStatus(TableDependencyStatus status)

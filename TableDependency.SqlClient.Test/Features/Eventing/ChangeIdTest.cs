@@ -133,6 +133,29 @@ public sealed class ChangeIdTest(DatabaseFixture databaseFixture) : SqlTableDepe
         Assert.Null(bag.ChangeId);
     }
 
+    [Theory]
+    [InlineData(16, 0, false)]
+    [InlineData(17, 0, false)]
+    [InlineData(17, 1, true)]
+    public void AddMessage_EndMessageFlagByte_SetsOldValuesUnpairedAndKeepsTheChangeId(int length, byte flag, bool unpaired)
+    {
+        // ARRANGE
+        var id = Guid.NewGuid();
+        var body = new byte[length];
+        id.ToByteArray().CopyTo(body, 0);
+        if (length > 16)
+            body[16] = flag;
+        var bag = new MessagesBag(Encoding.Unicode, ["p/StartMessage/Update"], "p/EndMessage", ["p/Name"]);
+        bag.AddMessage(new Message("p/StartMessage/Update", null));
+
+        // ACT
+        bag.AddMessage(new Message("p/EndMessage", body));
+
+        // ASSERT
+        Assert.Equal(id, bag.ChangeId);
+        Assert.Equal(unpaired, bag.OldValuesUnpaired);
+    }
+
     // Rewrites the trigger the way 11.0.3 created it: the end message sent with an empty body.
     private async Task DowngradeTriggerAsync(string naming, CancellationToken ct)
     {

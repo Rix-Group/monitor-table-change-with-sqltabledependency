@@ -100,7 +100,8 @@ public class RecordChangedEventArgs<T> : BaseEventArgs where T : class, new()
         ChangeId = messagesBag.ChangeId;
         Entity = MaterializeEntity([.. messagesBag.Messages.Where(m => !m.IsOldValue)], mapper);
 
-        if (includeOldEntity && ChangeType is ChangeType.Update)
+        // The trigger flags a change whose old row it could not identify; empty old values alone are no signal, because all-NULL old values are legitimate.
+        if (includeOldEntity && ChangeType is ChangeType.Update && !messagesBag.OldValuesUnpaired)
             OldEntity = MaterializeEntity([.. messagesBag.Messages.Where(m => m.IsOldValue)], mapper);
     }
 
