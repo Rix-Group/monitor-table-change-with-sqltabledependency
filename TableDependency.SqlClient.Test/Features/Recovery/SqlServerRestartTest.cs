@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Data.SqlClient;
 using TableDependency.SqlClient.Base.Enums;
+using TableDependency.SqlClient.Test.Support;
 using Testcontainers.MsSql;
 
 namespace TableDependency.SqlClient.Test.Features.Recovery;
@@ -88,14 +89,9 @@ public sealed class SqlServerRestartTest : IAsyncLifetime
         }
     }
 
-    private static async Task ExecuteAsync(string connectionString, string sql)
-    {
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(TestContext.Current.CancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-    }
+    // Through DeadlockReport, so a deadlock here (seen once in CI on the first insert) fails with the server's report instead of only "deadlock victim".
+    private static Task ExecuteAsync(string connectionString, string sql)
+        => DeadlockReport.ExecuteAsync(connectionString, sql, TestContext.Current.CancellationToken);
 
     private static async Task<bool> PollAsync(Func<bool> condition, TimeSpan timeout, CancellationToken ct)
     {
