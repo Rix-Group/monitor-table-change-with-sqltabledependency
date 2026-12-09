@@ -22,11 +22,21 @@ public sealed class TestWorker(
 
     public Exception? HandlerFault { get; set; }
 
+    public Exception? PoisonFault { get; set; }
+
     protected override string WorkerName => "Test Worker";
 
     protected override Task HandleChangeAsync(RecordChangedEventArgs<TestEntity> e, CancellationToken ct)
     {
         Handled.Add(e);
         return HandlerFault is null ? Task.CompletedTask : Task.FromException(HandlerFault);
+    }
+
+    protected override async Task OnPoisonChangeAsync(RecordChangedEventArgs<TestEntity> e, Exception exception, int attempts, CancellationToken ct)
+    {
+        if (PoisonFault is not null)
+            throw PoisonFault;
+
+        await base.OnPoisonChangeAsync(e, exception, attempts, ct);
     }
 }
