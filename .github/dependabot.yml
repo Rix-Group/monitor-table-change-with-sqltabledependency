@@ -7,7 +7,7 @@ updates:
     directories:
       - "/"
       - "/*"
-    target-branch: main
+    target-branch: develop
     schedule:
       interval: daily
       time: "06:00"
@@ -31,7 +31,7 @@ updates:
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
-    target-branch: main
+    target-branch: develop
     schedule:
       interval: daily
       time: "06:00"
