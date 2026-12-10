@@ -31,18 +31,23 @@
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
 		<PackageReference Include="Microsoft.SqlServer.Types" Version="170.1000.7" />
-		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
-		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="11.0.1" />
-
-		<!-- Bump transitive package -->
-		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
-		<!-- Above the 10.0.15 SqlClient pulls in, which carries GHSA-jhxf-6qff-p2jg. -->
-		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 	</ItemGroup>
 
-	<!-- SqlClient 8.0 brings Logging.Abstractions in only with exclude="Compile"; net11.0 gets ILogger from the shared framework. -->
+	<!-- Each target takes its own runtime line's packages, so a net10.0 consumer is not pulled up to 11.x. Pkcs and Bcl.Cryptography are pinned above the vulnerable versions SqlClient pulls in (Bcl.Cryptography 10.0.15: GHSA-jhxf-6qff-p2jg). -->
 	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="10.0.16" />
+		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+		<!-- SqlClient 8.0 brings Logging.Abstractions in only with exclude="Compile"; net11.0 gets ILogger from the shared framework. -->
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="11.0.1" />
+		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 	</ItemGroup>
 
 	<ItemGroup>
