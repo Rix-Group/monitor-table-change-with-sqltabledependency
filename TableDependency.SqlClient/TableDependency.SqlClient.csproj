@@ -26,8 +26,8 @@
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
 		<PackageReference Include="Microsoft.SqlServer.Types" Version="170.1000.7" />
-		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0" />
-		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="11.0.1" />
 
 		<!-- Bump transitive package -->
 		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
