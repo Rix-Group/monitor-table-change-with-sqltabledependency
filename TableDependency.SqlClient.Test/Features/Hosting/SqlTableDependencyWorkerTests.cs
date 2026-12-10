@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using TableDependency.SqlClient.Base.Enums;
 using TableDependency.SqlClient.Base.EventArgs;
 using TableDependency.SqlClient.Base.Interfaces;
@@ -332,9 +333,9 @@ public class SqlTableDependencyWorkerTests
                 ? Task.FromException(new InvalidOperationException("start failed"))
                 : Task.CompletedTask);
 
-        // ACT - waiting on the absence of a second start, so this only returns early when the worker got it wrong. The timeout is a handful of Delays, which is all a wrongly-restarting worker needs to rack one up.
+        // ACT - waiting on the absence of a second start, so a plain delay is right here. The timeout is a handful of Delays, which is all a wrongly-restarting worker needs to rack one up.
         await _underTest.StartAsync(TestContext.Current.CancellationToken);
-        await WaitUntilAsync(() => StartCount() > 1, TimeSpan.FromSeconds(0.3));
+        await Task.Delay(TimeSpan.FromSeconds(0.3), TestContext.Current.CancellationToken);
         await _underTest.StopAsync(TestContext.Current.CancellationToken);
 
         // ASSERT - did not keep retrying once the listener signalled shutdown.
@@ -862,16 +863,16 @@ public class SqlTableDependencyWorkerTests
     private bool GaveUp()
         => _health.Reason?.Contains("consecutive failures") is true;
 
-    /// <summary>Polls instead of sleeping a fixed span, so a passing test costs only as long as the worker needs. Returns on timeout and lets the assertions report the real failure.</summary>
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null)
+    /// <summary>Polls instead of sleeping a fixed span, and fails here on timeout so a slow run is reported as the wait that ran out rather than as a misleading assertion later.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null, [CallerArgumentExpression(nameof(condition))] string? expression = null)
     {
         var startedAt = Stopwatch.GetTimestamp();
-        var limit = timeout ?? TimeSpan.FromSeconds(5);
+        var limit = timeout ?? TimeSpan.FromSeconds(15);
 
         while (!condition())
         {
             if (Stopwatch.GetElapsedTime(startedAt) > limit)
-                return;
+                throw new TimeoutException($"Timed out after {limit.TotalSeconds}s waiting for: {expression}");
 
             await Task.Delay(TimeSpan.FromMilliseconds(20), TestContext.Current.CancellationToken);
         }

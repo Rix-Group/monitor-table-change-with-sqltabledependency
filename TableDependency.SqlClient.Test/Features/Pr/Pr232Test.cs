@@ -111,8 +111,9 @@ public class Pr232(DatabaseFixture databaseFixture) : SqlTableDependencyBaseTest
             Assert.Equal(1, await CountConversationEndpointsAsync(naming, TestContext.Current.CancellationToken));
 
             // Wait for conversation to close
-            while (await CountConversationEndpointsAsync(naming, TestContext.Current.CancellationToken) > 0)
-                await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.True(
+                await PollUntilAsync(async () => await CountConversationEndpointsAsync(naming, TestContext.Current.CancellationToken) is 0, TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken),
+                "The conversation endpoint never closed.");
 
             // Modify data, create conversation
             Assert.False(await AreAllDbObjectDisposedAsync(naming, TestContext.Current.CancellationToken));

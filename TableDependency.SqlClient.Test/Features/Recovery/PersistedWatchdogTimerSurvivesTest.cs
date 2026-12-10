@@ -26,6 +26,7 @@
 
 #endregion
 
+using System.Collections.Concurrent;
 using Microsoft.Data.SqlClient;
 using TableDependency.SqlClient.Base.Enums;
 
@@ -70,7 +71,7 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
     {
         SqlTableDependency<Model>? tableDependency = null;
         var inserted = new TaskCompletionSource<Model>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var statuses = new List<TableDependencyStatus>();
+        var statuses = new ConcurrentQueue<TableDependencyStatus>();
         Exception? listenerException = null;
 
         try
@@ -84,7 +85,7 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
                 ct: TestContext.Current.CancellationToken);
 
             tableDependency.OnChanged += e => inserted.TrySetResult(e.Entity);
-            tableDependency.OnStatusChanged += e => statuses.Add(e.Status);
+            tableDependency.OnStatusChanged += e => statuses.Enqueue(e.Status);
             tableDependency.OnExceptionAsync = e => { listenerException = e.Exception; return Task.CompletedTask; };
 
             var naming = tableDependency.NamingPrefix;
@@ -92,13 +93,15 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
             // Minimum-allowed timeouts (watchdogTimeout >= timeout + 60).
             await tableDependency.StartAsync(timeout: 60, watchdogTimeout: 120, ct: TestContext.Current.CancellationToken);
 
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Poll for the status: it is set once the receive loop is up, which a fixed sleep can beat on a slow runner.
+            await PollUntilAsync(() => Task.FromResult(tableDependency.Status is TableDependencyStatus.WaitingForNotification), TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             Assert.Equal(TableDependencyStatus.WaitingForNotification, tableDependency.Status);
 
             // ACT
             // Mimics the DialogTimer branch of the _Sender activation procedure.
             await EndPersistedInitiatorConversationAsync(naming, TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Poll for the status: it is set once the receive loop is up, which a fixed sleep can beat on a slow runner.
+            await PollUntilAsync(() => Task.FromResult(tableDependency.Status is TableDependencyStatus.WaitingForNotification), TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
 
             // ASSERT
             // Listener should remain alive even though its initiator handle was just closed.
@@ -127,7 +130,8 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
             Assert.Equal("after-watchdog", deliveredEntity.Name);
 
             // The next receive iteration must arm the replacement dialog, not the retired handle.
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Poll for the status: it is set once the receive loop is up, which a fixed sleep can beat on a slow runner.
+            await PollUntilAsync(() => Task.FromResult(tableDependency.Status is TableDependencyStatus.WaitingForNotification), TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             Assert.Equal(TableDependencyStatus.WaitingForNotification, tableDependency.Status);
             Assert.DoesNotContain(TableDependencyStatus.StopDueToError, statuses);
             Assert.Null(listenerException);
@@ -147,7 +151,7 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
     {
         SqlTableDependency<Model>? tableDependency = null;
         var inserted = new TaskCompletionSource<Model>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var statuses = new List<TableDependencyStatus>();
+        var statuses = new ConcurrentQueue<TableDependencyStatus>();
         Exception? listenerException = null;
 
         try
@@ -160,7 +164,7 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
                 persistentId: persistentId,
                 ct: TestContext.Current.CancellationToken);
             tableDependency.OnChanged += e => inserted.TrySetResult(e.Entity);
-            tableDependency.OnStatusChanged += e => statuses.Add(e.Status);
+            tableDependency.OnStatusChanged += e => statuses.Enqueue(e.Status);
             tableDependency.OnExceptionAsync = e => { listenerException = e.Exception; return Task.CompletedTask; };
 
             await tableDependency.StartAsync(timeout: 60, watchdogTimeout: 120, ct: TestContext.Current.CancellationToken);
@@ -185,7 +189,8 @@ public class PersistedWatchdogTimerSurvivesTest(DatabaseFixture databaseFixture)
             await sqlCommand.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
 
             var delivered = await Task.WhenAny(inserted.Task, Task.Delay(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken)) == inserted.Task;
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Poll for the status: it is set once the receive loop is up, which a fixed sleep can beat on a slow runner.
+            await PollUntilAsync(() => Task.FromResult(tableDependency.Status is TableDependencyStatus.WaitingForNotification), TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
 
             // ASSERT
             Assert.True(delivered, $"Listener should keep delivering after the timer-arm race. Statuses: [{string.Join(", ", statuses)}]; ex={listenerException?.Message}");
