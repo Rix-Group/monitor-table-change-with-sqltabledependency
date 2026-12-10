@@ -16,6 +16,7 @@
 - `dotnet test TableDependency.SqlClient.Test/TableDependency.SqlClient.Test.csproj`
 - You can run tests, as the SQL Server is started by testcontainers when running `dotnet test` automatically.
 - Don't run all tests at once as they take over 20 minutes, just ones added or updated.
+- Never assert `dependency.Status` straight after an `OnExceptionAsync` callback or a fixed `Task.Delay`: `StopDueToErrorAsync` raises the exception *before* the `StopDueToError` status, so a test that reads `Status` in that gap sees `WaitingForNotification` (failed CI on 11.1.2 in `ShuttingDown_SubscriberFailureDuringNotification`). Complete a `TaskCompletionSource` from `OnStatusChanged` on the terminal status and await it, or await the `StartAsync(waitForStop: true)` task. To check a new test is race-free, temporarily add `await Task.Delay(1500);` after `NotifyListenersAboutException(exception);` in `StopDueToErrorAsync` and run it.
 
 ## Notes
 - Library targets `net10.0;net11.0`, everything else `net11.0`; building needs the .NET 11 SDK (and the .NET 10 targeting pack, which NuGet restores).

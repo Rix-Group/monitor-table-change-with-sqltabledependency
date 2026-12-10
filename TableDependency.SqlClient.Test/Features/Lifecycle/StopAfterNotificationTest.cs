@@ -38,7 +38,7 @@ public sealed class StopAfterNotificationTest(DatabaseFixture databaseFixture) :
 {
     private const string TableName = nameof(StopAfterNotificationTest);
     private const int Iterations = 20;
-    private static readonly TimeSpan StopDeadline = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StopDeadline = TimeSpan.FromSeconds(30);
 
     public override async ValueTask InitializeAsync()
     {

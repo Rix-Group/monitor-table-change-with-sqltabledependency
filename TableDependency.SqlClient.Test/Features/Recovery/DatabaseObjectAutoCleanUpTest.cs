@@ -467,7 +467,8 @@ public class DatabaseObjectCleanUpTest(DatabaseFixture databaseFixture) : SqlTab
 
             // ACT
             await SmallModifyTableContent(); // Needed to trigger reader
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Wait for the injected failure itself: a fixed sleep let a slow runner dispose before it was raised.
+            Assert.True(await PollUntilAsync(() => Task.FromResult(ex is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         }
         finally
         {
@@ -504,7 +505,8 @@ public class DatabaseObjectCleanUpTest(DatabaseFixture databaseFixture) : SqlTab
 
             // ACT
             await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Wait for the injected failure itself: a fixed sleep let a slow runner dispose before it was raised.
+            Assert.True(await PollUntilAsync(() => Task.FromResult(ex is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         }
         finally
         {
@@ -541,7 +543,8 @@ public class DatabaseObjectCleanUpTest(DatabaseFixture databaseFixture) : SqlTab
 
             // ACT
             await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Wait for the injected failure itself: a fixed sleep let a slow runner dispose before it was raised.
+            Assert.True(await PollUntilAsync(() => Task.FromResult(ex is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         }
         finally
         {

@@ -43,7 +43,7 @@ public class StatusTest(DatabaseFixture databaseFixture) : SqlTableDependencyBas
 
     private SqlTableDependency<StatusTestSqlServerModel>? _tableDependency;
     private static readonly string TableName = typeof(StatusTestSqlServerModel).Name;
-    private static readonly Dictionary<TableDependencyStatus, bool> _statuses = Enum.GetValues<TableDependencyStatus>().ToDictionary(s => s, _ => false);
+    private readonly Dictionary<TableDependencyStatus, bool> _statuses = Enum.GetValues<TableDependencyStatus>().ToDictionary(s => s, _ => false);
     private Exception? _ex;
     private StatusTestSqlServerModel? _changedEntity;
 
@@ -96,7 +96,8 @@ public class StatusTest(DatabaseFixture databaseFixture) : SqlTableDependencyBas
 
             // ACT
             var t = ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            // Wait for a delivered change rather than a fixed sleep, which a slow runner can outlast.
+            Assert.True(await PollUntilAsync(() => Task.FromResult(_changedEntity is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
 
             await _tableDependency.StopAsync();
             await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -146,7 +147,8 @@ public class StatusTest(DatabaseFixture databaseFixture) : SqlTableDependencyBas
 
             // ACT
             var t = ModifyTableContent();
-            await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            // Wait for a delivered change rather than a fixed sleep, which a slow runner can outlast.
+            Assert.True(await PollUntilAsync(() => Task.FromResult(_changedEntity is not null), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
 
             await _tableDependency.StopAsync();
             await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);

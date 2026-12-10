@@ -45,6 +45,7 @@ public class StatusLostConnectionTest(DatabaseFixture databaseFixture) : SqlTabl
     private static readonly string TableName = typeof(StatusLostConnectionTestModel).Name;
     private readonly Dictionary<TableDependencyStatus, bool> _statuses = Enum.GetValues<TableDependencyStatus>().ToDictionary(s => s, _ => false);
     private Exception? _ex;
+    private readonly TaskCompletionSource _stoppedDueToError = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public override async ValueTask InitializeAsync()
     {
@@ -99,7 +100,7 @@ public class StatusLostConnectionTest(DatabaseFixture databaseFixture) : SqlTabl
 
             // ACT
             await KillSqlTableDependencyDbConnection();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await _stoppedDueToError.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             // ASSERT
             Assert.True(_statuses[TableDependencyStatus.Starting]);
@@ -130,6 +131,8 @@ public class StatusLostConnectionTest(DatabaseFixture databaseFixture) : SqlTabl
     private void TableDependency_OnStatusChanged(StatusChangedEventArgs e)
     {
         _statuses[e.Status] = true;
+        if (e.Status is TableDependencyStatus.StopDueToError)
+            _stoppedDueToError.TrySetResult();
         Assert.Equal(_tableDependency?.Status, e.Status);
     }
 

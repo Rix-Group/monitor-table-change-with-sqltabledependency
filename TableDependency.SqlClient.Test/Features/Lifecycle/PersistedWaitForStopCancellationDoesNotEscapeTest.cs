@@ -218,6 +218,7 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
         var persistentId = $"subfail_{Guid.NewGuid():N}";
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var faulted = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var subscriberFailure = new InvalidOperationException("subscriber blew up");
 
         var dependency = await SqlTableDependency<Model>.CreateSqlTableDependencyAsync(
@@ -234,6 +235,8 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
             {
                 if (e.Status is TableDependencyStatus.WaitingForNotification)
                     waiting.TrySetResult();
+                else if (e.Status is TableDependencyStatus.StopDueToError)
+                    stopped.TrySetResult();
             };
             dependency.OnExceptionAsync = (ExceptionEventArgs e) => { faulted.TrySetResult(e.Exception); return Task.CompletedTask; };
 
@@ -249,6 +252,8 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
             // The application error is surfaced via OnException, not hidden by the shutdown fast path
             var raisedException = await faulted.Task.WaitAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken);
             Assert.Same(subscriberFailure, raisedException);
+            // The exception is raised before the terminal status, so wait for the status rather than reading it straight after.
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(TableDependencyStatus.StopDueToError, dependency.Status);
         }
         finally
@@ -265,6 +270,7 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
         var persistentId = $"handlersql_{Guid.NewGuid():N}";
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var faulted = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var dependency = await SqlTableDependency<Model>.CreateSqlTableDependencyAsync(
             DependencyConnectionString,
@@ -288,6 +294,8 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
             {
                 if (e.Status is TableDependencyStatus.WaitingForNotification)
                     waiting.TrySetResult();
+                else if (e.Status is TableDependencyStatus.StopDueToError)
+                    stopped.TrySetResult();
             };
             dependency.OnExceptionAsync = (ExceptionEventArgs e) => { faulted.TrySetResult(e.Exception); return Task.CompletedTask; };
 
@@ -303,6 +311,8 @@ public sealed class PersistedWaitForStopCancellationDoesNotEscapeTest(DatabaseFi
             // A handler SqlException is an application error - it must not slip through the shutdown fast path's type check
             var raisedException = await faulted.Task.WaitAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken);
             Assert.IsType<SqlException>(raisedException);
+            // The exception is raised before the terminal status, so wait for the status rather than reading it straight after.
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.Equal(TableDependencyStatus.StopDueToError, dependency.Status);
         }
         finally
