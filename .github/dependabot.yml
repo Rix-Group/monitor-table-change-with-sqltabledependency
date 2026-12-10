@@ -21,6 +21,14 @@ updates:
     groups:
       nuget:
         patterns: ["*"]
+    # TableDependency.SqlClient pins these per target (10.0.x for net10.0, 11.0.x for net11.0); a major bump would drag the net10.0 line onto 11.x.
+    ignore:
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.Security.Cryptography.Pkcs"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Bcl.Cryptography"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: main
