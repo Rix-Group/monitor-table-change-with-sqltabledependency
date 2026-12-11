@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/publish.yml
       - TableDependency.SqlClient/**
+      - TableDependency.SqlClient.EntityFrameworkCore/**
   workflow_dispatch:
     inputs:
       run_tests:
@@ -26,6 +27,7 @@ jobs:
 
     env:
       PROJECT_PATH: 'TableDependency.SqlClient/TableDependency.SqlClient.csproj'
+      EF_PROJECT_PATH: 'TableDependency.SqlClient.EntityFrameworkCore/TableDependency.SqlClient.EntityFrameworkCore.csproj'
       TEST_PROJECT_PATH: 'TableDependency.SqlClient.Test/TableDependency.SqlClient.Test.csproj'
 
     steps:
@@ -42,11 +44,15 @@ jobs:
       - name: ⚙️ Restore Dependencies
         run: |
           dotnet restore ${{ env.PROJECT_PATH }}
+          dotnet restore ${{ env.EF_PROJECT_PATH }}
           dotnet restore ${{ env.TEST_PROJECT_PATH }}
 
       - name: 🧱 Build
         run: |
           dotnet build ${{ env.PROJECT_PATH }} \
+            --configuration Release \
+            --no-restore
+          dotnet build ${{ env.EF_PROJECT_PATH }} \
             --configuration Release \
             --no-restore
 
@@ -75,6 +81,10 @@ jobs:
             --configuration Release \
             --no-build \
             --output nupkg
+          dotnet pack ${{ env.EF_PROJECT_PATH }} \
+            --configuration Release \
+            --no-build \
+            --output nupkg
 
       - name: 🔑 Log in to NuGet with Trusted Publishing
         id: login
@@ -87,11 +97,13 @@ jobs:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           DOTNET_SOURCE=https://api.nuget.org/v3/index.json
-          PACKAGE_PATH=$(find ./nupkg -name "Rix.SqlTableDependency*.nupkg" | head -n 1)
 
-          echo "Pushing package: ${PACKAGE_PATH} to ${DOTNET_SOURCE}"
+          # Both packages: the core and Rix.SqlTableDependency.EntityFrameworkCore. Each .snupkg goes up beside its .nupkg.
+          for PACKAGE_PATH in ./nupkg/Rix.SqlTableDependency*.nupkg; do
+            echo "Pushing package: ${PACKAGE_PATH} to ${DOTNET_SOURCE}"
 
-          dotnet nuget push $PACKAGE_PATH \
-            --source $DOTNET_SOURCE \
-            --api-key "$NUGET_API_KEY" \
-            --skip-duplicate
+            dotnet nuget push "$PACKAGE_PATH" \
+              --source $DOTNET_SOURCE \
+              --api-key "$NUGET_API_KEY" \
+              --skip-duplicate
+          done
