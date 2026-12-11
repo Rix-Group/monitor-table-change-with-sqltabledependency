@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TableDependency.SqlClient\TableDependency.SqlClient.csproj" />
+    <ProjectReference Include="..\TableDependency.SqlClient.EntityFrameworkCore\TableDependency.SqlClient.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\TableDependency.SqlClient.Test.CrashSim\TableDependency.SqlClient.Test.CrashSim.csproj" />
   </ItemGroup>
 

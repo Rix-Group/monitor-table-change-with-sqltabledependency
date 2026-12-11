@@ -16,4 +16,5 @@
     <Project Path="TableDependency.SqlClient.Test/TableDependency.SqlClient.Test.csproj" />
   </Folder>
   <Project Path="TableDependency.SqlClient/TableDependency.SqlClient.csproj" />
+  <Project Path="TableDependency.SqlClient.EntityFrameworkCore/TableDependency.SqlClient.EntityFrameworkCore.csproj" />
 </Solution>
