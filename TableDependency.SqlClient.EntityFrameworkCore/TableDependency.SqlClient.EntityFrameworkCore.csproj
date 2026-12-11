@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+		<PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+		<Version>11.2.0</Version>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<Copyright>Rix Group</Copyright>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageLicenseFile>LICENSE</PackageLicenseFile>
+		<Description>Entity Framework Core integration for Rix.SqlTableDependency: listen to an entity's table by the DbContext model, and handle each change as an entity, tracked by its own DbContext by default.</Description>
+		<PackageId>Rix.SqlTableDependency.EntityFrameworkCore</PackageId>
+		<Authors>Rix Group</Authors>
+		<Company>Rix Group</Company>
+		<Product>TableDependency.SqlClient.EntityFrameworkCore</Product>
+		<PackageProjectUrl>https://github.com/Rix-Group/monitor-table-change-with-sqltabledependency</PackageProjectUrl>
+		<PackageIcon>icon.png</PackageIcon>
+		<RepositoryUrl>https://github.com/Rix-Group/monitor-table-change-with-sqltabledependency</RepositoryUrl>
+		<RepositoryType>GitHub</RepositoryType>
+		<PackageTags>SQL Server dependency notifications record table change Entity Framework Core</PackageTags>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<IncludeSymbols>true</IncludeSymbols>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
+		<!-- As the core package: refuse to restore, build or pack with any known-vulnerable package, transitive ones included. -->
+		<NuGetAudit>true</NuGetAudit>
+		<NuGetAuditMode>all</NuGetAuditMode>
+		<NuGetAuditLevel>low</NuGetAuditLevel>
+		<WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\TableDependency.SqlClient\TableDependency.SqlClient.csproj" />
+	</ItemGroup>
+
+	<!-- Each target takes its own runtime line's EF Core, as the core package does for Microsoft.Extensions.*, so a net10.0 consumer is not pulled up to 11.x. -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.14" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.1" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Include="README.md" Pack="true" PackagePath="\" />
+		<None Include="..\LICENSE" Pack="true" PackagePath="\" />
+		<None Include="..\icon.png" Pack="true" PackagePath="\" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="TableDependency.SqlClient.Test" />
+	</ItemGroup>
+
+</Project>
