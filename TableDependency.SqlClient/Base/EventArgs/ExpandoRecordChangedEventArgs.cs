@@ -30,6 +30,8 @@ using System;
 using System.Collections.Generic;
 using System.Dynamic;
 using System.Globalization;
+using System.Linq;
+using System.Text;
 using TableDependency.SqlClient.Base.Interfaces;
 using TableDependency.SqlClient.Base.Messages;
 
@@ -38,6 +40,27 @@ namespace TableDependency.SqlClient.Base.EventArgs;
 public sealed class ExpandoRecordChangedEventArgs(MessagesBag messagesBag, string server, string database, string sender, CultureInfo cultureInfo, bool includeOldEntity = false)
     : RecordChangedEventArgs<ExpandoObject>(messagesBag, null, server, database, sender, cultureInfo, includeOldEntity)
 {
+    private readonly bool _includeOldEntity = includeOldEntity;
+
+    /// <summary>Each column's notification body as the trigger sent it, by column name: raw bytes for binary columns, otherwise text in <see cref="ValueEncoding"/>. Decode with <see cref="Utilities.ColumnValueDecoder"/>.</summary>
+    public IReadOnlyDictionary<string, byte[]?> Columns => RawColumns(isOld: false);
+
+    /// <summary>The old row's columns, as <see cref="Columns"/>: only for an update whose old row was identified, otherwise null (see <see cref="RecordChangedEventArgs{T}.OldEntity"/>).</summary>
+    public IReadOnlyDictionary<string, byte[]?>? OldColumns => OldEntity is null || !_includeOldEntity ? null : RawColumns(isOld: true);
+
+    /// <summary>The encoding the column bodies' text is in.</summary>
+    public Encoding ValueEncoding => MessageEncoding;
+
+    private Dictionary<string, byte[]?> RawColumns(bool isOld)
+    {
+        Dictionary<string, byte[]?> columns = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var message in _messagesBag?.Messages.Where(m => m.IsOldValue == isOld) ?? [])
+            columns.TryAdd(message.Recipient, message.Body);
+
+        return columns;
+    }
+
     protected override ExpandoObject MaterializeEntity(List<Message> messages, IModelToTableMapper<ExpandoObject>? mapper)
     {
         var eo = new ExpandoObject();
