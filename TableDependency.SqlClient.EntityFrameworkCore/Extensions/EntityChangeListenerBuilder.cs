@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;
+using TableDependency.SqlClient.EntityFrameworkCore.Hosting;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Extensions;
 
 /// <summary>Chooses which of <typeparamref name="TContext"/>'s entities are listened to; see <see cref="EntityChangeListenerServiceCollectionExtensions"/>.</summary>
 public sealed class EntityChangeListenerBuilder<TContext>(IServiceCollection services) where TContext : DbContext

@@ -3,6 +3,9 @@
 `Rix.SqlTableDependency.EntityFrameworkCore` listens to an entity's table as the `DbContext` model maps it, and hands each change over as that entity. Schema, table, columns and value converters all come from the model, so there is no listener model or mapper to keep in step with it.
 
 ```C#
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;      // EntityChange, IEntityChangeHandler
+using TableDependency.SqlClient.EntityFrameworkCore.Extensions;   // HasTableDependencyTrigger, AddEntityChangeListener, options
+
 // OnModelCreating: the listener puts a trigger on the table, so EF must know (SQL Server refuses EF's OUTPUT clause on a table with an undeclared trigger).
 modelBuilder.Entity<Order>().HasTableDependencyTrigger();
 
@@ -29,7 +32,7 @@ internal sealed class OrderChangeHandler(ShopContext db) : IEntityChangeHandler<
 - **A handler doesn't hear its own saves.** With tracking, the change's connection is marked with `SESSION_CONTEXT`, and the trigger skips rows written by a session marked for the same table, so a handler that saves the table it listens to doesn't loop. Writes to other listened tables are still heard. `IgnoreOwnChanges = false` turns this off; an execution strategy that reopens the connection loses the mark.
 - **`Tracking = false`** gives detached entities and no `Context` or `Entry`, like `AsNoTracking()`.
 - **One table per entity.** Owned and complex types, inheritance, table splitting and constructor binding are refused when the host starts, with the reason, rather than guessed at. The entity needs a parameterless constructor (it can be private).
-- Each listened entity runs as a `SqlTableDependencyWorker`, so it restarts with backoff; its readiness is `EntityChangeListenerHealth<TEntity>`: `AddHealthChecks().AddCheck<EntityChangeListenerHealth<Order>>("order-listener")`. `PersistentId`, `NotifyOn`, `Filter` and `RetryDelay` are on the options; with a `PersistentId` a handler that throws gets the change again, so make handlers that write safe to run twice (`ChangeId` is the same on every redelivery).
+- Each listened entity runs as a `SqlTableDependencyWorker`, so it restarts with backoff; its readiness is `EntityChangeListenerHealth<TEntity>` (in `.Hosting`): `AddHealthChecks().AddCheck<EntityChangeListenerHealth<Order>>("order-listener")`. `PersistentId`, `NotifyOn`, `Filter` and `RetryDelay` are on the options; with a `PersistentId` a handler that throws gets the change again, so make handlers that write safe to run twice (`ChangeId` is the same on every redelivery).
 
 
 The change notifications themselves come from [Rix.SqlTableDependency](https://www.nuget.org/packages/Rix.SqlTableDependency/); its README covers permissions, Service Broker and persisted listeners.

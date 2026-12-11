@@ -6,9 +6,13 @@ using Microsoft.Extensions.Logging;
 using System.Dynamic;
 using TableDependency.SqlClient.Base.Enums;
 using TableDependency.SqlClient.Base.EventArgs;
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;
+using TableDependency.SqlClient.EntityFrameworkCore.Extensions;
+using TableDependency.SqlClient.EntityFrameworkCore.Mapping;
+using TableDependency.SqlClient.EntityFrameworkCore.Where;
 using TableDependency.SqlClient.Hosting;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Hosting;
 
 /// <summary>
 /// Keeps <typeparamref name="TEntity"/>'s listener running and hands each change to every <see cref="IEntityChangeHandler{TEntity}"/>, in a DI scope of its own.

@@ -1,6 +1,7 @@
 using TableDependency.SqlClient.Base.Interfaces;
+using TableDependency.SqlClient.EntityFrameworkCore.Hosting;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Where;
 
 /// <summary>
 /// The trigger's row filter: the caller's filter, and, when own changes are ignored, no row written by a session marked for this table.

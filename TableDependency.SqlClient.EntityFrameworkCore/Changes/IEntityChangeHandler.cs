@@ -1,4 +1,4 @@
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Changes;
 
 /// <summary>
 /// Handles changes to <typeparamref name="TEntity"/>'s table. Resolved from a DI scope of its own per change, so scoped services, the tracked DbContext among them, belong to that change.

@@ -3,7 +3,8 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using TableDependency.SqlClient.EntityFrameworkCore;
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;
+using TableDependency.SqlClient.EntityFrameworkCore.Extensions;
 
 namespace TableDependency.SqlClient.Test.Features.EntityFrameworkCore;
 
