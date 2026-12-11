@@ -88,11 +88,12 @@ internal sealed class EntityTableMap<TEntity> where TEntity : class
             if (!row.TryGetValue(column.Column, out var body))
                 continue;
 
-            var stored = ColumnValueDecoder.Decode(column.ProviderType, body, encoding, culture);
+            var stored = ColumnValueDecoder.Decode(column.ProviderType, body, encoding, culture) ?? EmptyValue(column);
             var value = stored is null || column.Converter is null ? stored : column.Converter.ConvertFromProvider(stored);
             values[column.Property.Name] = value;
 
-            if (value is not null && !column.Property.IsShadowProperty())
+            // A null is set too, so a property initializer doesn't stand in for the column's NULL.
+            if ((value is not null || column.Property.IsNullable) && !column.Property.IsShadowProperty())
                 Set(entity, column.Property, value);
         }
 
@@ -105,8 +106,18 @@ internal sealed class EntityTableMap<TEntity> where TEntity : class
             .Select(c => c.Property)
             .Where(p => !p.GetValueComparer().Equals(before.GetValueOrDefault(p.Name), after.GetValueOrDefault(p.Name)))];
 
+    /// <summary>
+    /// The trigger sends NULL and an empty value alike as an empty body, so a NOT NULL column's empty body is its empty value: <c>''</c> or <c>0x</c>.
+    /// Null for a nullable column, where NULL is the likelier reading.
+    /// </summary>
+    private static object? EmptyValue(EntityColumn column)
+        => column.Property.IsNullable ? null
+            : column.ProviderType == typeof(string) ? string.Empty
+            : column.ProviderType == typeof(byte[]) ? Array.Empty<byte>()
+            : null;
+
     /// <summary>Sets the property's backing field when it has one, as EF's default access mode does, otherwise the property.</summary>
-    private static void Set(TEntity entity, IProperty property, object value)
+    private static void Set(TEntity entity, IProperty property, object? value)
     {
         if (property.FieldInfo is { } field)
             field.SetValue(entity, value);
