@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Text;
-using TableDependency.SqlClient.Base.Utilities;
+using TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 
-namespace TableDependency.SqlClient.Test.Features.Mapping;
+namespace TableDependency.SqlClient.Test.Features.EntityFrameworkCore;
 
 // Decoding a column body as the trigger writes it (CONVERT to NVARCHAR, style 121 for datetime/date, 3 for float, 2 for money).
 public sealed class ColumnValueDecoderTest
