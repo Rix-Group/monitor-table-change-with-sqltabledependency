@@ -29,8 +29,17 @@
 		<WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
 	</PropertyGroup>
 
-	<ItemGroup>
+	<!--
+		Debug builds against the core project, Release against the latest published Rix.SqlTableDependency,
+		so the package depends on (>=) the core as it is on NuGet. publish.yml pushes the core first and waits for it before packing this one.
+		UseProjectReferences=true keeps the project reference in Release, for running the tests against unpublished core changes.
+	-->
+	<ItemGroup Condition="'$(Configuration)' != 'Release' or '$(UseProjectReferences)' == 'true'">
 		<ProjectReference Include="..\TableDependency.SqlClient\TableDependency.SqlClient.csproj" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(Configuration)' == 'Release' and '$(UseProjectReferences)' != 'true'">
+		<PackageReference Include="Rix.SqlTableDependency" Version="*" />
 	</ItemGroup>
 
 	<!-- Each target takes its own runtime line's EF Core, as the core package does for Microsoft.Extensions.*, so a net10.0 consumer is not pulled up to 11.x. -->

@@ -15,7 +15,13 @@ on:
         type: boolean
         default: true
 
+env:
+  PROJECT_PATH: 'TableDependency.SqlClient/TableDependency.SqlClient.csproj'
+  EF_PROJECT_PATH: 'TableDependency.SqlClient.EntityFrameworkCore/TableDependency.SqlClient.EntityFrameworkCore.csproj'
+  TEST_PROJECT_PATH: 'TableDependency.SqlClient.Test/TableDependency.SqlClient.Test.csproj'
+
 jobs:
+  # Rix.SqlTableDependency. The tests build the EF package against this source (UseProjectReferences), so both are tested together before anything is published.
   deploy:
     runs-on: ubuntu-latest
     environment: release
@@ -25,10 +31,8 @@ jobs:
       checks: write
       id-token: write
 
-    env:
-      PROJECT_PATH: 'TableDependency.SqlClient/TableDependency.SqlClient.csproj'
-      EF_PROJECT_PATH: 'TableDependency.SqlClient.EntityFrameworkCore/TableDependency.SqlClient.EntityFrameworkCore.csproj'
-      TEST_PROJECT_PATH: 'TableDependency.SqlClient.Test/TableDependency.SqlClient.Test.csproj'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: ⬇️ Checkout Repository
@@ -41,18 +45,18 @@ jobs:
             10.0.x
             11.0.x
 
+      - name: 🏷️ Read Version
+        id: version
+        run: echo "version=$(dotnet msbuild ${{ env.PROJECT_PATH }} -getProperty:Version)" >> "$GITHUB_OUTPUT"
+
       - name: ⚙️ Restore Dependencies
         run: |
           dotnet restore ${{ env.PROJECT_PATH }}
-          dotnet restore ${{ env.EF_PROJECT_PATH }}
-          dotnet restore ${{ env.TEST_PROJECT_PATH }}
+          dotnet restore ${{ env.TEST_PROJECT_PATH }} -p:Configuration=Release -p:UseProjectReferences=true
 
       - name: 🧱 Build
         run: |
           dotnet build ${{ env.PROJECT_PATH }} \
-            --configuration Release \
-            --no-restore
-          dotnet build ${{ env.EF_PROJECT_PATH }} \
             --configuration Release \
             --no-restore
 
@@ -62,6 +66,7 @@ jobs:
           dotnet test ${{ env.TEST_PROJECT_PATH }} \
             --configuration Release \
             --no-restore \
+            -p:UseProjectReferences=true \
             --report-trx \
             --report-trx-filename unit-tests.trx \
             --results-directory TestResults
@@ -81,9 +86,85 @@ jobs:
             --configuration Release \
             --no-build \
             --output nupkg
+
+      - name: 🔑 Log in to NuGet with Trusted Publishing
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: ⬆️ Publish to NuGet
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          DOTNET_SOURCE=https://api.nuget.org/v3/index.json
+          PACKAGE_PATH=$(find ./nupkg -name "Rix.SqlTableDependency.*.nupkg" ! -name "*.symbols.nupkg" | head -n 1)
+
+          echo "Pushing package: ${PACKAGE_PATH} to ${DOTNET_SOURCE}"
+
+          dotnet nuget push "$PACKAGE_PATH" \
+            --source $DOTNET_SOURCE \
+            --api-key "$NUGET_API_KEY" \
+            --skip-duplicate
+
+  # Rix.SqlTableDependency.EntityFrameworkCore, packed in Release against the latest published core (Version="*").
+  deploy-entity-framework-core:
+    needs: deploy
+    runs-on: ubuntu-latest
+    environment: release
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: ⬇️ Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: 🛠️ Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # nuget.org takes minutes to serve a pushed package; restoring before then would float to the previous core.
+      - name: ⏳ Wait for Rix.SqlTableDependency ${{ needs.deploy.outputs.version }}
+        env:
+          CORE_VERSION: ${{ needs.deploy.outputs.version }}
+        run: |
+          INDEX=https://api.nuget.org/v3-flatcontainer/rix.sqltabledependency/index.json
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$INDEX" | grep -q "\"${CORE_VERSION,,}\""; then
+              echo "Rix.SqlTableDependency ${CORE_VERSION} is available."
+              exit 0
+            fi
+            echo "Waiting for Rix.SqlTableDependency ${CORE_VERSION} (attempt ${attempt})."
+            sleep 30
+          done
+          echo "Rix.SqlTableDependency ${CORE_VERSION} did not appear on nuget.org within 30 minutes."
+          exit 1
+
+      - name: ⚙️ Restore Dependencies
+        run: dotnet restore ${{ env.EF_PROJECT_PATH }} -p:Configuration=Release --force-evaluate
+
+      # Fails the publish if "*" resolved to anything but the core just published.
+      - name: 🔎 Check the Core Version
+        env:
+          CORE_VERSION: ${{ needs.deploy.outputs.version }}
+        run: |
+          ASSETS=TableDependency.SqlClient.EntityFrameworkCore/obj/project.assets.json
+          if ! grep -q "\"Rix.SqlTableDependency/${CORE_VERSION}\"" "$ASSETS"; then
+            echo "Restore did not resolve Rix.SqlTableDependency ${CORE_VERSION}:"
+            grep -o '"Rix.SqlTableDependency/[^"]*"' "$ASSETS" | sort -u
+            exit 1
+          fi
+
+      - name: 📦 Build and Pack NuGet
+        run: |
           dotnet pack ${{ env.EF_PROJECT_PATH }} \
             --configuration Release \
-            --no-build \
+            --no-restore \
             --output nupkg
 
       - name: 🔑 Log in to NuGet with Trusted Publishing
@@ -97,13 +178,11 @@ jobs:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           DOTNET_SOURCE=https://api.nuget.org/v3/index.json
+          PACKAGE_PATH=$(find ./nupkg -name "Rix.SqlTableDependency.EntityFrameworkCore.*.nupkg" ! -name "*.symbols.nupkg" | head -n 1)
 
-          # Both packages: the core and Rix.SqlTableDependency.EntityFrameworkCore. Each .snupkg goes up beside its .nupkg.
-          for PACKAGE_PATH in ./nupkg/Rix.SqlTableDependency*.nupkg; do
-            echo "Pushing package: ${PACKAGE_PATH} to ${DOTNET_SOURCE}"
+          echo "Pushing package: ${PACKAGE_PATH} to ${DOTNET_SOURCE}"
 
-            dotnet nuget push "$PACKAGE_PATH" \
-              --source $DOTNET_SOURCE \
-              --api-key "$NUGET_API_KEY" \
-              --skip-duplicate
-          done
+          dotnet nuget push "$PACKAGE_PATH" \
+            --source $DOTNET_SOURCE \
+            --api-key "$NUGET_API_KEY" \
+            --skip-duplicate
