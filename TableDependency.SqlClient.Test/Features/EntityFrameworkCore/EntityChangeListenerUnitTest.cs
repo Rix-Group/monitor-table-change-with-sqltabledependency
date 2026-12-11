@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;
 using TableDependency.SqlClient.Base.Interfaces;
 using TableDependency.SqlClient.Base.Utilities;
 using TableDependency.SqlClient.EntityFrameworkCore.Extensions;
@@ -16,6 +18,13 @@ public sealed class EntityChangeListenerUnitTest
     {
         public int Id { get; set; }
         public string Name { get; set; } = string.Empty;
+    }
+
+    public sealed class Defaults
+    {
+        public int Id { get; set; }
+        public string? Note { get; set; } = "initial";
+        public string Code { get; set; } = "initial";
     }
 
     public sealed class Parent
@@ -159,5 +168,37 @@ public sealed class EntityChangeListenerUnitTest
 
         // ASSERT
         Assert.Equal((new DateOnly(2026, 12, 11), guid, raw, (object?)null), (date, parsedGuid, binary, empty));
+    }
+
+    [Fact]
+    public void Materialize_EmptyBodies_AreNullOnNullableColumnsAndEmptyOnNotNullOnes()
+    {
+        // ARRANGE
+        var map = EntityTableMap<Defaults>.From(Model(b => b.Entity<Defaults>().HasTableDependencyTrigger()));
+        Dictionary<string, byte[]?> row = new() { ["Id"] = Encoding.Unicode.GetBytes("1"), ["Note"] = [], ["Code"] = [] };
+
+        // ACT
+        var (entity, values) = map.Materialize(row, Encoding.Unicode, CultureInfo.InvariantCulture);
+
+        // ASSERT
+        Assert.Equal((null, "", null, ""), (entity.Note, entity.Code, values["Note"], values["Code"]));
+    }
+
+    private sealed class NoopHandler : IEntityChangeHandler<Plain>
+    {
+        public Task HandleAsync(EntityChange<Plain> change, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public void Listen_SameEntityTwice_IsRefused()
+    {
+        // ARRANGE
+        var services = new ServiceCollection();
+
+        // ACT
+        var refused = Assert.Throws<InvalidOperationException>(() => services.AddEntityChangeListener<Ctx>(l => l.Listen<Plain, NoopHandler>().Listen<Plain, NoopHandler>()));
+
+        // ASSERT
+        Assert.Contains("already listened", refused.Message, StringComparison.Ordinal);
     }
 }

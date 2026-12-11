@@ -16,6 +16,10 @@ public sealed class EntityChangeListenerBuilder<TContext>(IServiceCollection ser
         where TEntity : class
         where THandler : class, IEntityChangeHandler<TEntity>
     {
+        // A second Listen for the entity would start a second worker, and each would run every handler: each change handled twice.
+        if (services.Any(d => d.ServiceType == typeof(EntityChangeListenerHealth<TEntity>)))
+            throw new InvalidOperationException($"{typeof(TEntity).Name} is already listened to. Register further handlers as IEntityChangeHandler<{typeof(TEntity).Name}>; they run on the one listener.");
+
         var options = new EntityChangeListenerOptions();
         configure?.Invoke(options);
 
