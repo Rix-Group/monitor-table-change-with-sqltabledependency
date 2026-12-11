@@ -1,7 +1,7 @@
 using TableDependency.SqlClient.Base.Enums;
 using TableDependency.SqlClient.Base.Interfaces;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Extensions;
 
 /// <summary>How one entity's table is listened to.</summary>
 public sealed class EntityChangeListenerOptions

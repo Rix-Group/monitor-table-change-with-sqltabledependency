@@ -1,7 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Hosting;
 
 /// <summary>
 /// What one listener needs from its DbContext, read once when the worker starts: the entity's table map and the connection string.

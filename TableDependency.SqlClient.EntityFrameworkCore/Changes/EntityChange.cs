@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Changes;
 
 /// <summary>
 /// One row's change, as an entity.

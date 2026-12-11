@@ -3,7 +3,9 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using TableDependency.SqlClient.Base.Interfaces;
 using TableDependency.SqlClient.Base.Utilities;
-using TableDependency.SqlClient.EntityFrameworkCore;
+using TableDependency.SqlClient.EntityFrameworkCore.Extensions;
+using TableDependency.SqlClient.EntityFrameworkCore.Mapping;
+using TableDependency.SqlClient.EntityFrameworkCore.Where;
 
 namespace TableDependency.SqlClient.Test.Features.EntityFrameworkCore;
 

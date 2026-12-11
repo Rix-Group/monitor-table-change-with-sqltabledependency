@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Text;
 using TableDependency.SqlClient.Base.Utilities;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 
 /// <summary>One mapped property: its column, the CLR type the column's value has before EF's converter, and the converter.</summary>
 internal sealed record EntityColumn(IProperty Property, string Column, Type ProviderType, ValueConverter? Converter);

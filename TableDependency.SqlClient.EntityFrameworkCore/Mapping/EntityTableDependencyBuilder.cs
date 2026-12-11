@@ -3,8 +3,12 @@ using Microsoft.Extensions.Logging;
 using System.Dynamic;
 using System.Globalization;
 using TableDependency.SqlClient.Base.Interfaces;
+using TableDependency.SqlClient.EntityFrameworkCore.Changes;
+using TableDependency.SqlClient.EntityFrameworkCore.Extensions;
+using TableDependency.SqlClient.EntityFrameworkCore.Hosting;
+using TableDependency.SqlClient.EntityFrameworkCore.Where;
 
-namespace TableDependency.SqlClient.EntityFrameworkCore;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 
 /// <summary>Builds the entity table's listener: every column, old values on updates (for <see cref="EntityChange{TEntity}.Original"/>), invariant culture.</summary>
 internal sealed class EntityTableDependencyBuilder<TContext, TEntity>(EntityListenerTarget<TContext, TEntity> target, EntityChangeListenerOptions options) : ITableDependencyBuilder<ExpandoObject>

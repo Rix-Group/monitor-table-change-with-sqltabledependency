@@ -4,7 +4,7 @@
 - SqlTableDependency library for SQL Server table change notifications.
 - Fork of `https://github.com/IsNemoEqualTrue/monitor-table-change-with-sqltabledependency` but on .NET and async support.
 - Main library: `TableDependency.SqlClient/` (multi-targets `net10.0;net11.0`; test projects `net11.0`).
-- Entity Framework Core: `TableDependency.SqlClient.EntityFrameworkCore/`, a second package (`Rix.SqlTableDependency.EntityFrameworkCore`, same version as the core, multi-targets `net10.0;net11.0` with EF Core 10.x and 11.x per target). Its tests are in the main test project under `Features/EntityFrameworkCore/`.
+- Entity Framework Core: `TableDependency.SqlClient.EntityFrameworkCore/`, a second package (`Rix.SqlTableDependency.EntityFrameworkCore`, same version as the core, multi-targets `net10.0;net11.0` with EF Core 10.x and 11.x per target). Arranged by area, namespaces following folders: `Changes/` (what handlers see), `Extensions/` (registration, options, `HasTableDependencyTrigger`), `Hosting/` (the worker and what it needs), `Mapping/` (model to table, and the listener build), `Where/` (the trigger filter). Its tests are in the main test project under `Features/EntityFrameworkCore/`.
 - Hosting: `TableDependency.SqlClient/Hosting/` ships in the same package (deliberately, no separate package): `SqlTableDependencyWorker<T>` `BackgroundService` plus the `ISqlServerProbe` and `ITableDependencyWorkerHealth` seams. Its tests (`Features/Hosting/`) use NSubstitute and need no database.
 - Unit tests: `TableDependency.SqlClient.Test/` (xUnit v3, Testcontainers MsSql).
 - Other manual tests live under `TableDependency.SqlClient.Test.*` projects (Aspire AppHost, client, load tests, crash sim), see `RunningTests.md` for local SQL Server details.
