@@ -4,7 +4,6 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
-using TableDependency.SqlClient.Base.Utilities;
 
 namespace TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 

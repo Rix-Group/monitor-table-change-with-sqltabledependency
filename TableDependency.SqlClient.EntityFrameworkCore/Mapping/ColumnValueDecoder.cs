@@ -3,13 +3,13 @@ using System.Globalization;
 using System.Text;
 using TableDependency.SqlClient.Extensions;
 
-namespace TableDependency.SqlClient.Base.Utilities;
+namespace TableDependency.SqlClient.EntityFrameworkCore.Mapping;
 
 /// <summary>
 /// Turns one column's notification body into a value of the given CLR type: the raw bytes for binary columns, otherwise the text the trigger wrote with <c>CONVERT(NVARCHAR(MAX), ...)</c>, parsed in <paramref name="culture"/>.
-/// Public so a layer that maps columns itself (such as the Entity Framework Core package) decodes exactly as the typed listener does.
+/// It depends on how the core trigger formats each column (style 121 for datetime and date, 3 for float, 2 for money, raw bytes for binary); keep it in step with <c>SqlTableDependency</c>'s column conversion.
 /// </summary>
-public static class ColumnValueDecoder
+internal static class ColumnValueDecoder
 {
     /// <summary>
     /// Decodes <paramref name="body"/> as <paramref name="type"/>; an empty or missing body is null.

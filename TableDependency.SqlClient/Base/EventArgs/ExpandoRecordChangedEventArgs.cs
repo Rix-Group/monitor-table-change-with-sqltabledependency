@@ -42,7 +42,7 @@ public sealed class ExpandoRecordChangedEventArgs(MessagesBag messagesBag, strin
 {
     private readonly bool _includeOldEntity = includeOldEntity;
 
-    /// <summary>Each column's notification body as the trigger sent it, by column name: raw bytes for binary columns, otherwise text in <see cref="ValueEncoding"/>. Decode with <see cref="Utilities.ColumnValueDecoder"/>.</summary>
+    /// <summary>Each column's notification body as the trigger sent it, by column name: raw bytes for binary columns, otherwise text in <see cref="ValueEncoding"/>.</summary>
     public IReadOnlyDictionary<string, byte[]?> Columns => RawColumns(isOld: false);
 
     /// <summary>The old row's columns, as <see cref="Columns"/>: only for an update whose old row was identified, otherwise null (see <see cref="RecordChangedEventArgs{T}.OldEntity"/>).</summary>
