@@ -130,6 +130,39 @@ public class ExpandoObjectTest(DatabaseFixture databaseFixture) : SqlTableDepend
         Assert.Equal(0, await CountConversationEndpointsAsync(naming, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task RawColumns_CarryTheBodiesForNewAndOldRows()
+    {
+        // ARRANGE
+        var raw = new Dictionary<ChangeType, (IReadOnlyDictionary<string, byte[]?> Columns, IReadOnlyDictionary<string, byte[]?>? Old, System.Text.Encoding Encoding)>();
+        await using var tableDependency = await SqlTableDependency<ExpandoObject>.CreateSqlTableDependencyAsync(
+            DependencyConnectionString,
+            tableName: TableName,
+            includeOldEntity: true,
+            ct: TestContext.Current.CancellationToken);
+        tableDependency.OnChanged += e =>
+        {
+            var expando = Assert.IsType<ExpandoRecordChangedEventArgs>(e);
+            raw[e.ChangeType] = (expando.Columns, expando.OldColumns, expando.ValueEncoding);
+        };
+        await tableDependency.StartAsync(ct: TestContext.Current.CancellationToken);
+
+        // ACT
+        await ModifyTableContent();
+        await PollUntilAsync(() => Task.FromResult(raw.ContainsKey(ChangeType.Delete)), TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        // ASSERT
+        string? Text(IReadOnlyDictionary<string, byte[]?>? columns, string name, System.Text.Encoding encoding)
+            => columns?[name] is { Length: > 0 } body ? encoding.GetString(body) : null;
+        var (insert, insertOld, encoding) = raw[ChangeType.Insert];
+        var (update, updateOld, _) = raw[ChangeType.Update];
+        var (_, deleteOld, _) = raw[ChangeType.Delete];
+        Assert.Equal(("Alice", (string?)null, true), (Text(insert, "Name", encoding), Text(insert, "Notes", encoding), insert.ContainsKey("notes")));
+        Assert.Equal(("Bob", "Alice", "Note", (string?)null), (Text(update, "Name", encoding), Text(updateOld, "Name", encoding), Text(update, "Notes", encoding), Text(updateOld, "Notes", encoding)));
+        Assert.Null(insertOld);
+        Assert.Null(deleteOld);
+    }
+
     private void TableDependency_Changed(RecordChangedEventArgs<ExpandoObject> e)
     {
         Assert.IsType<ExpandoRecordChangedEventArgs>(e);
